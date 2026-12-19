@@ -1,0 +1,12 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:7860"
+    env_file:
+      - .env
+    environment:
+      - CORS_ORIGINS=http://localhost:3000
+    restart: unless-stopped
