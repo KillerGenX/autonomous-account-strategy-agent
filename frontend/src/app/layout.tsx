@@ -2,14 +2,14 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AccountPilot — Autonomous Enterprise Account Strategy Agent",
+  title: "AccountPilot — Account Intelligence & Pitch Studio",
   description:
-    "Stateful LangGraph Multi-Agent Enterprise Account Intelligence, MEDDPICC Strategy, Red-Team Battlecard, Executive POV Pitching Deck & HITL Webhook Automation.",
+    "AI account research, corporate KYC, interactive deal sizing, and client-ready executive pitch decks.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen antialiased">{children}</body>
     </html>
   );

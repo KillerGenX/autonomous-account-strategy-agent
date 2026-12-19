@@ -127,6 +127,32 @@ def _clean_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+_BOILERPLATE_PHRASES = (
+    "tetap terhubung dengan berita terbaru",
+    "pelajari lebih lanjut",
+    "hubungi kami",
+    "contact us",
+    "privacy policy",
+    "syarat dan ketentuan",
+    "cookie policy",
+    "pusat berita —",
+    "beranda —",
+    "all rights reserved",
+)
+
+
+def _is_low_signal_boilerplate(title: str, snippet: str) -> bool:
+    comb = f"{title} {snippet}".lower()
+    if len(snippet.strip()) < 45:
+        return True
+    if any(p in comb for p in _BOILERPLATE_PHRASES):
+        return True
+    low_title = title.strip().lower()
+    if low_title.startswith(("beranda", "home ", "home-", "laporan —", "pusat berita", "tentang kami —", "about us —")):
+        return True
+    return False
+
+
 def harvest_google_news_rss(query: str, account_id: str, max_results: int = 5) -> list[SignalItem]:
     """Fetch fresh business/enterprise news headlines via free Google News RSS."""
     timeout = get_settings().osint_timeout_seconds
@@ -184,8 +210,10 @@ def harvest_duckduckgo_web(query: str, account_id: str, max_results: int = 5) ->
         if resp.status_code != 200:
             return []
         soup = BeautifulSoup(resp.text, "html.parser")
-        results = soup.select(".result")[:max_results]
+        results = soup.select(".result")[: max_results * 2]
         for node in results:
+            if len(signals) >= max_results:
+                break
             title_el = node.select_one(".result__a")
             snippet_el = node.select_one(".result__snippet")
             if not title_el:
@@ -196,7 +224,7 @@ def harvest_duckduckgo_web(query: str, account_id: str, max_results: int = 5) ->
                 parsed = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
                 href = parsed.get("uddg", [href])[0]
             snippet = _clean_whitespace(snippet_el.get_text(" ")) if snippet_el else title
-            if not snippet:
+            if not snippet or _is_low_signal_boilerplate(title, snippet):
                 continue
             cat, conf = classify_signal(f"{title} {snippet}")
             signals.append(

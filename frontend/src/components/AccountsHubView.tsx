@@ -1,27 +1,28 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
+  ArrowRight,
+  Paperclip,
   LayoutGrid,
   List,
-  Radar,
-  ArrowUpRight,
   Trash2,
-  Building2,
-  Sparkles,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
+  Radar,
   Loader2,
-  Paperclip,
-  SlidersHorizontal,
-  Zap,
   FileText,
-  Presentation,
+  X,
+  Check,
+  ArrowUpRight,
 } from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  Tooltip,
+  Cell,
+} from "recharts";
 import type {
   AccountRecord,
   AutomationStatus,
@@ -30,7 +31,7 @@ import type {
   OutputLanguage,
   PortfolioMetrics,
 } from "@/lib/types";
-import { formatMoney } from "@/lib/api";
+import { companyMonogram, formatMoney, type StreamProgressEvent } from "@/lib/api";
 
 interface AccountsHubViewProps {
   accounts: AccountRecord[];
@@ -39,55 +40,80 @@ interface AccountsHubViewProps {
   loading: boolean;
   isDemo: boolean;
   hasByokKey: boolean;
+  activeModelLabel?: string;
+  onOpenVault?: () => void;
   onSelectAccount: (accountId: string) => void;
-  onAutopilotLaunch: (payload: {
-    target_prompt: string;
-    notes: string;
-    website_url: string;
-    execution_mode: ExecutionMode;
-    output_language: OutputLanguage;
-    currency: CurrencyCode;
-    watch_interval_hours: number;
-    files: File[];
-  }) => Promise<void>;
+  onAutopilotLaunch: (
+    payload: {
+      target_prompt: string;
+      notes?: string;
+      website_url?: string;
+      execution_mode: ExecutionMode;
+      output_language: OutputLanguage;
+      currency: CurrencyCode;
+      watch_interval_hours: number;
+      files?: File[];
+    },
+    onStreamEvent?: (evt: StreamProgressEvent) => void,
+  ) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onTriggerAutomation: (accountId: string) => Promise<void>;
 }
 
-const EXAMPLE_PROMPTS = [
-  "PT Bank Mandiri — Sovereign Cloud & SD-WAN",
-  "April Asia — Private LTE Area Pabrik",
-  "RS Siloam Hospitals — Healthcare Cloud & Anti-Ransomware",
-  "PT Pelindo — Private 5G Terminal & Fleet IoT",
+const STREAM_STEPS: Array<{ id: string; label: string }> = [
+  { id: "intake", label: "Sources" },
+  { id: "harvester", label: "Agent 1 · KYC" },
+  { id: "strategist", label: "Agent 2 · Strategy" },
+  { id: "redteam", label: "Agent 3 · Red-Team" },
+  { id: "deck", label: "Agent 4 · Deck" },
 ];
 
-function StatusBadge({ status }: { status: AccountRecord["latest_run_status"] }) {
-  if (status === "COMPLETED") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
-        <CheckCircle2 className="h-3 w-3" /> Approved
-      </span>
-    );
+function shortSector(industry: string): string {
+  const low = industry.toLowerCase();
+  if (low.includes("bank") || low.includes("fin")) return "Banking";
+  if (low.includes("mining") || low.includes("energi")) return "Energy & Mining";
+  if (low.includes("manufactur") || low.includes("pulp")) return "Manufacturing";
+  if (low.includes("health") || low.includes("hospital")) return "Healthcare";
+  if (low.includes("logistic") || low.includes("port")) return "Logistics";
+  if (low.includes("retail") || low.includes("fmcg")) return "Retail";
+  if (low.includes("public") || low.includes("bumn")) return "Public Sector";
+  return "Enterprise";
+}
+
+function monogramTone(industry: string): { bg: string; fg: string } {
+  const low = industry.toLowerCase();
+  if (low.includes("bank") || low.includes("fin")) return { bg: "rgba(37, 99, 235, 0.12)", fg: "#2563EB" };
+  if (low.includes("mining") || low.includes("energi")) return { bg: "rgba(217, 119, 6, 0.14)", fg: "#D97706" };
+  if (low.includes("manufactur") || low.includes("pulp")) return { bg: "rgba(16, 185, 129, 0.14)", fg: "#059669" };
+  if (low.includes("health") || low.includes("hospital")) return { bg: "rgba(13, 148, 136, 0.14)", fg: "#0D9488" };
+  return { bg: "rgba(79, 70, 229, 0.12)", fg: "#4F46E5" };
+}
+
+function statusPill(status: string): { bg: string; fg: string; label: string } {
+  if (status === "COMPLETED" || status === "APPROVED") {
+    return { bg: "var(--status-ok-bg)", fg: "var(--status-ok)", label: "Approved" };
   }
   if (status === "WAITING_APPROVAL") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-500">
-        <Clock className="h-3 w-3" /> Review Ready
-      </span>
-    );
+    return { bg: "var(--status-warn-bg)", fg: "var(--status-warn)", label: "Pending" };
   }
   if (status === "REJECTED") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-500">
-        <AlertCircle className="h-3 w-3" /> Rejected
-      </span>
-    );
+    return { bg: "var(--status-danger-bg)", fg: "var(--status-danger)", label: "Rejected" };
   }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)]">
-      Draft
-    </span>
-  );
+  return { bg: "var(--bg-subtle)", fg: "var(--text-muted)", label: "Draft" };
+}
+
+function riskPill(risk?: string | null): { bg: string; fg: string; label: string } {
+  if (risk === "Low Risk") return { bg: "var(--status-ok-bg)", fg: "var(--status-ok)", label: "Low" };
+  if (risk === "Moderate Risk") return { bg: "var(--status-warn-bg)", fg: "var(--status-warn)", label: "Moderate" };
+  if (risk === "High Scrutiny") return { bg: "var(--status-danger-bg)", fg: "var(--status-danger)", label: "High" };
+  return { bg: "var(--bg-subtle)", fg: "var(--text-muted)", label: "Unverified" };
+}
+
+function scoreColor(score: number | null): string {
+  if (score === null) return "var(--text-muted)";
+  if (score >= 80) return "var(--status-ok)";
+  if (score >= 62) return "var(--chart-amber)";
+  return "var(--chart-rose)";
 }
 
 export default function AccountsHubView({
@@ -97,654 +123,882 @@ export default function AccountsHubView({
   loading,
   isDemo,
   hasByokKey,
+  activeModelLabel,
+  onOpenVault,
   onSelectAccount,
   onAutopilotLaunch,
   onDeleteAccount,
   onTriggerAutomation,
 }: AccountsHubViewProps) {
-  // 1-Box Zero-Friction Auto-Pilot State
-  const [targetPrompt, setTargetPrompt] = useState("");
-  const [showOptions, setShowOptions] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [websiteUrl, setWebsiteUrl] = useState("");
-  const [execMode, setExecMode] = useState<ExecutionMode>(hasByokKey ? "live_byok" : "free_python");
-  const [outputLang, setOutputLang] = useState<OutputLanguage>("id");
+  const [prompt, setPrompt] = useState("");
+  const execMode: ExecutionMode = isDemo ? "free_python" : "live_byok";
+  const [language, setLanguage] = useState<OutputLanguage>("id");
   const [currency, setCurrency] = useState<CurrencyCode>("IDR");
-  const [watchInterval, setWatchInterval] = useState<number>(24);
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
-  const [launching, setLaunching] = useState(false);
+  const [watchHours, setWatchHours] = useState(24);
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [notes, setNotes] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [showOptions, setShowOptions] = useState(false);
 
-  // Portfolio Filter State
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [liveElapsed, setLiveElapsed] = useState(0);
+  const [stepStates, setStepStates] = useState<Record<string, "running" | "done">>({});
+  const [liveLogs, setLiveLogs] = useState<Array<{ msg: string; detail?: string; sec?: number }>>([]);
+
   const [search, setSearch] = useState("");
-  const [stageFilter, setStageFilter] = useState<string>("ALL");
-  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [statusFilter, setStatusFilter] = useState<"all" | "waiting" | "approved" | "idle">("all");
+  const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [scanningId, setScanningId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!launching) return;
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      setLiveElapsed(Math.round((Date.now() - t0) / 100) / 10);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [launching]);
 
   const handleLaunch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetPrompt.trim()) return;
+    if (!prompt.trim()) {
+      inputRef.current?.focus();
+      return;
+    }
+    if (launching) return;
     setLaunching(true);
+    setLaunchError(null);
+    setLiveElapsed(0);
+    setStepStates({ intake: "running" });
+    setLiveLogs([{ msg: `Memulai analisis live untuk "${prompt.trim()}"...`, sec: 0 }]);
     try {
-      await onAutopilotLaunch({
-        target_prompt: targetPrompt.trim(),
-        notes: notes.trim(),
-        website_url: websiteUrl.trim(),
-        execution_mode: execMode,
-        output_language: outputLang,
-        currency,
-        watch_interval_hours: watchInterval,
-        files: attachedFiles,
-      });
-      setTargetPrompt("");
+      await onAutopilotLaunch(
+        {
+          target_prompt: prompt.trim(),
+          notes: notes.trim(),
+          website_url: websiteUrl.trim(),
+          execution_mode: execMode,
+          output_language: language,
+          currency,
+          watch_interval_hours: watchHours,
+          files,
+        },
+        (evt) => {
+          if (evt.elapsed_s !== undefined) setLiveElapsed(evt.elapsed_s);
+          if (evt.type === "progress" && evt.step) {
+            const normStep = evt.step === "strategist_rev" ? "strategist" : evt.step;
+            setStepStates((prev) => ({
+              ...prev,
+              [normStep]: evt.status === "done" ? "done" : "running",
+            }));
+            if (evt.message) {
+              setLiveLogs((prev) => [
+                ...prev.slice(-6),
+                { msg: evt.message || "", detail: evt.detail, sec: evt.elapsed_s },
+              ]);
+            }
+          }
+        },
+      );
+      setPrompt("");
       setNotes("");
       setWebsiteUrl("");
-      setAttachedFiles([]);
+      setFiles([]);
       setShowOptions(false);
+    } catch (err) {
+      setLaunchError(err instanceof Error ? err.message : "Live AI analysis failed.");
     } finally {
       setLaunching(false);
     }
   };
 
-  const filtered = useMemo(() => {
-    return accounts.filter((a) => {
-      const q = search.trim().toLowerCase();
-      const matchQ =
-        !q ||
-        a.company_name.toLowerCase().includes(q) ||
-        a.industry.toLowerCase().includes(q) ||
-        a.objective.toLowerCase().includes(q);
-      const matchStage = stageFilter === "ALL" || a.latest_run_status === stageFilter;
-      return matchQ && matchStage;
-    });
-  }, [accounts, search, stageFilter]);
+  const filtered = accounts.filter((a) => {
+    const q = search.trim().toLowerCase();
+    const matchesQ =
+      !q ||
+      a.company_name.toLowerCase().includes(q) ||
+      a.industry.toLowerCase().includes(q) ||
+      a.objective.toLowerCase().includes(q);
+    if (!matchesQ) return false;
+    if (statusFilter === "waiting") return a.latest_run_status === "WAITING_APPROVAL";
+    if (statusFilter === "approved") return a.latest_run_status === "COMPLETED" || a.latest_run_status === "APPROVED";
+    if (statusFilter === "idle") return a.latest_run_status === "IDLE";
+    return true;
+  });
 
-  const stageChartData = useMemo(() => {
-    const completed = accounts.filter((a) => a.latest_run_status === "COMPLETED").length;
-    const waiting = accounts.filter((a) => a.latest_run_status === "WAITING_APPROVAL").length;
-    const idle = accounts.length - completed - waiting;
-    if (accounts.length === 0) return [{ name: "Empty", value: 1, color: "#334155" }];
-    return [
-      { name: "Approved", value: completed, color: "#10B981" },
-      { name: "Review Ready", value: waiting, color: "#F59E0B" },
-      { name: "Draft", value: idle, color: "#64748B" },
-    ].filter((d) => d.value > 0);
+  // Real data for Pipeline Bar Chart
+  const pipelineChartData = useMemo(
+    () =>
+      accounts.slice(0, 6).map((a) => ({
+        name: a.company_name.replace(/^PT\s+/i, "").split(" ").slice(0, 2).join(" "),
+        value: Number((a.latest_opportunity_idr / 1_000_000_000).toFixed(2)),
+        accountId: a.account_id,
+      })),
+    [accounts],
+  );
+
+  // Real Stage Breakdown for SVG Donut
+  const stageStats = useMemo(() => {
+    let approved = 0;
+    let pending = 0;
+    let draft = 0;
+    for (const a of accounts) {
+      if (a.latest_run_status === "COMPLETED" || a.latest_run_status === "APPROVED") approved++;
+      else if (a.latest_run_status === "WAITING_APPROVAL") pending++;
+      else draft++;
+    }
+    const total = Math.max(1, approved + pending + draft);
+    return { approved, pending, draft, total, count: accounts.length };
   }, [accounts]);
 
-  const signalChartData = useMemo(() => {
-    const base = Math.max(0, metrics.total_signals - metrics.total_deltas);
-    const delta = metrics.total_deltas;
-    if (metrics.total_signals === 0) return [{ name: "None", value: 1, color: "#334155" }];
-    return [
-      { name: "Verified", value: base, color: "#3B82F6" },
-      { name: "Delta Alert", value: delta, color: "#10B981" },
-    ].filter((d) => d.value > 0);
-  }, [metrics]);
+  // SVG Ring Math (Readiness Gauge)
+  const readiness = metrics.avg_readiness_score ?? 0;
+  const ringR = 40;
+  const ringC = 2 * Math.PI * ringR;
+  const ringDash = ringC * (1 - readiness / 100);
 
-  const sparkBars = useMemo(() => {
-    if (accounts.length === 0) return [0, 0, 0, 0, 0, 0];
-    const vals = accounts.map((a) => a.latest_opportunity_idr || 0);
-    const maxV = Math.max(...vals, 1);
-    return vals.slice(0, 8).map((v) => (v > 0 ? Math.max(16, Math.round((v / maxV) * 100)) : 12));
-  }, [accounts]);
+  // SVG Donut Math (Stages)
+  const donutR = 34;
+  const donutC = 2 * Math.PI * donutR;
+  const segApproved = (stageStats.approved / stageStats.total) * donutC;
+  const segPending = (stageStats.pending / stageStats.total) * donutC;
+  const segDraft = (stageStats.draft / stageStats.total) * donutC;
+
+  const presets = [
+    { label: "Bank Mandiri", value: "PT Bank Mandiri — Sovereign Cloud & SOC" },
+    { label: "April Asia", value: "April Asia — Private LTE" },
+    { label: "RS Siloam", value: "RS Siloam — Multi-Hospital SD-WAN" },
+    { label: "Pertamina", value: "PT Pertamina — Hybrid Edge" },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* =================================================================== */}
-      {/* ZERO-FRICTION 1-BOX AUTO-PILOT COMMAND LAUNCHPAD                    */}
-      {/* =================================================================== */}
-      <div className="rounded-2xl border border-emerald-500/30 bg-[var(--bg-surface)] p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
-                <Zap className="h-3 w-3" /> Proactive Account Hunting Auto-Pilot
-              </span>
-              {automation?.engine_running && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Scheduler Active ({automation.active_schedules} watched)
-                </span>
-              )}
-              {isDemo && (
-                <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-500">
-                  Public Demo Sandbox
-                </span>
-              )}
-            </div>
-            <h1 className="mt-2 text-xl sm:text-2xl font-bold tracking-tight">
-              Ketik nama perusahaan target — AI langsung riset &amp; buatkan Account Plan + Pitching Deck
-            </h1>
-            <p className="mt-1 text-xs sm:text-sm text-[var(--text-muted)]">
-              Tanpa form panjang. AI otomatis mendeteksi industri &amp; incumbent, menarik berita/OSINT, menyusun{" "}
-              <strong className="text-[var(--text-secondary)]">Strategic Account Plan PDF (5 Hal.)</strong>,{" "}
-              <strong className="text-[var(--text-secondary)]">Consulting Pitch Deck (.pptx)</strong>,{" "}
-              <strong className="text-[var(--text-secondary)]">Calendar Invite (.ics)</strong>, &amp; mengaktifkan Auto-Watchlist.
-            </p>
-          </div>
+      {/* Crisp Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">Accounts</h1>
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] text-[var(--text-secondary)]">
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: automation?.engine_running ? "var(--status-ok)" : "var(--text-muted)" }}
+          />
+          <span>Auto-monitor</span>
+          <span className="tabular-nums font-mono font-medium text-[var(--text-primary)]">
+            {automation?.active_schedules ?? 0}
+          </span>
         </div>
+      </div>
 
-        <form onSubmit={handleLaunch} className="mt-4 space-y-3">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <div className="relative flex-1">
-              <Sparkles className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-emerald-500" />
-              <input
-                required
-                value={targetPrompt}
-                onChange={(e) => setTargetPrompt(e.target.value)}
-                disabled={launching}
-                placeholder='Contoh: "PT Bank Mandiri" atau "April Asia — Private LTE" atau "RS Siloam"'
-                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-app)] py-3 pl-10 pr-4 text-sm focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
+      {/* Signature Command Spotlight Bar */}
+      <form onSubmit={handleLaunch} className="surface-card overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2.5 p-3">
+          <div className="relative min-w-[240px] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+              strokeWidth={1.75}
+            />
+            <input
+              ref={inputRef}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              disabled={launching}
+              placeholder="Enter any company name to research... e.g. Bank Mandiri"
+              className="h-10 w-full rounded-lg bg-transparent pl-10 pr-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
+          </div>
 
+          {isDemo ? (
+            <span className="inline-flex h-9 items-center rounded-lg bg-[var(--bg-subtle)] px-3 font-mono text-[11.5px] text-[var(--text-muted)]">
+              Demo sandbox
+            </span>
+          ) : hasByokKey ? (
+            <span className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--status-ok-bg)] px-3 font-mono text-[11.5px] font-medium text-[var(--status-ok)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
+              Live AI · {activeModelLabel || "BYOK"}
+            </span>
+          ) : (
             <button
               type="button"
-              onClick={() => setShowOptions((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-3 text-xs font-medium transition ${
-                showOptions || attachedFiles.length > 0
-                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-emerald-500"
-              }`}
+              onClick={onOpenVault}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--status-warn-bg)] px-3 text-[12px] font-medium text-[var(--status-warn)] hover:opacity-90"
             >
-              <SlidersHorizontal className="h-4 w-4" />
-              {attachedFiles.length > 0 ? `${attachedFiles.length} File` : "Options / PDF"}
+              Add API Key
             </button>
+          )}
 
-            <button
-              type="submit"
-              disabled={launching || !targetPrompt.trim()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-600 disabled:opacity-60"
-            >
-              {launching ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> AI Researching &amp; Building...
-                </>
-              ) : (
-                <>
-                  <Zap className="h-4 w-4" /> Launch Auto-Pilot
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowOptions((v) => !v)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-medium transition-colors ${
+              showOptions || files.length > 0
+                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+            }`}
+          >
+            <Paperclip className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Attach
+            {files.length > 0 && <span className="tabular-nums font-mono text-[11px]">({files.length})</span>}
+          </button>
 
-          {/* Quick clickable example chips */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="text-[var(--text-muted)]">Coba cepat:</span>
-            {EXAMPLE_PROMPTS.map((ex) => (
-              <button
-                key={ex}
-                type="button"
-                onClick={() => setTargetPrompt(ex)}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-[var(--text-secondary)] transition hover:border-emerald-500 hover:text-emerald-500"
+          <button
+            type="submit"
+            disabled={launching}
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#10B981] px-5 text-[13.5px] font-medium text-white shadow-xs transition-colors hover:bg-[#059669] disabled:opacity-60"
+          >
+            {launching ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Analyzing
+              </>
+            ) : (
+              <>
+                Analyze
+                <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Collapsible Attachment & Settings Drawer */}
+        {showOptions && !launching && (
+          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-app)] p-3.5 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <input
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                placeholder="Website URL (optional)"
+                className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px]"
+              />
+            </div>
+            <div className="md:col-span-5">
+              <input
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Quick note (e.g. CFO prefers OpEx, MPLS renewal Q4)"
+                className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px]"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2 md:col-span-3">
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as OutputLanguage)}
+                className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[12.5px]"
               >
-                {ex}
+                <option value="id">ID</option>
+                <option value="en">EN</option>
+              </select>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[12.5px]"
+              >
+                <option value="IDR">IDR</option>
+                <option value="USD">USD</option>
+              </select>
+              <select
+                value={watchHours}
+                onChange={(e) => setWatchHours(Number(e.target.value))}
+                className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[12.5px]"
+              >
+                <option value={24}>24h</option>
+                <option value={6}>6h</option>
+                <option value={168}>7d</option>
+                <option value={0}>Off</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 md:col-span-12">
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept=".pdf,.docx,.xlsx,.csv,.txt"
+                onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+              >
+                <FileText className="h-3.5 w-3.5" strokeWidth={1.6} />
+                Upload PDF / DOCX / XLSX
+              </button>
+              {files.map((f, idx) => (
+                <span
+                  key={`${f.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[12px]"
+                >
+                  {f.name}
+                  <button
+                    type="button"
+                    onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Authentic Real-Time SSE Progress Feed OR Quick Try Chips */}
+        {launching ? (
+          <div className="space-y-3 border-t border-[var(--border-hairline)] bg-[var(--bg-app)] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-4">
+                {STREAM_STEPS.map((st) => {
+                  const state = stepStates[st.id];
+                  const done = state === "done";
+                  const active = state === "running";
+                  return (
+                    <div
+                      key={st.id}
+                      className={`flex items-center gap-1.5 text-[12px] ${
+                        done
+                          ? "font-medium text-[var(--status-ok)]"
+                          : active
+                            ? "font-semibold text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {done ? (
+                        <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                      ) : active ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#10B981]" />
+                      ) : (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--border-strong)]" />
+                      )}
+                      <span>{st.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <span className="tabular-nums rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                {liveElapsed.toFixed(1)}s live
+              </span>
+            </div>
+            <div className="space-y-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[11.5px]">
+              {liveLogs.slice(-4).map((l, i) => (
+                <div key={i} className="flex items-start justify-between gap-3">
+                  <span className="text-[var(--text-secondary)]">
+                    <span className="text-[var(--accent-strong)]">›</span> {l.msg}
+                    {l.detail ? <span className="text-[var(--text-muted)]"> — {l.detail}</span> : null}
+                  </span>
+                  {l.sec !== undefined && (
+                    <span className="shrink-0 tabular-nums text-[var(--text-muted)]">{l.sec.toFixed(1)}s</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-app)]/60 px-3.5 py-2 text-[12px]">
+            <span className="text-[var(--text-muted)]">Try</span>
+            {presets.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => setPrompt(p.value)}
+                className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-strong)]"
+              >
+                {p.label}
               </button>
             ))}
           </div>
+        )}
+        {launchError && !launching && (
+          <div className="flex items-start justify-between gap-3 border-t border-rose-300/60 bg-rose-50 px-4 py-2.5 text-[12.5px] text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+            <div>
+              <strong>Analisis gagal:</strong> {launchError}
+            </div>
+            <button
+              type="button"
+              onClick={() => setLaunchError(null)}
+              className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </form>
 
-          {/* Optional Progressive Disclosure Drawer (PDF Upload + Notes + Engine + Watch Schedule) */}
-          <AnimatePresence>
-            {showOptions && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="overflow-hidden"
-              >
-                <div className="mt-2 grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-                  <div>
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">AI Engine</label>
-                    <select
-                      value={execMode}
-                      onChange={(e) => setExecMode(e.target.value as ExecutionMode)}
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2"
-                    >
-                      <option value="free_python">Free Python Engine (Rp 0)</option>
-                      <option value="live_byok">Live BYOK AI (Full LLM Synthesis)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">Auto-Monitor Watchlist</label>
-                    <select
-                      value={watchInterval}
-                      onChange={(e) => setWatchInterval(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2"
-                    >
-                      <option value={24}>Auto-Scan Daily (24h)</option>
-                      <option value={6}>Auto-Scan Every 6 Hours</option>
-                      <option value={168}>Auto-Scan Weekly</option>
-                      <option value={0}>Manual Only</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">Language &amp; Currency</label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <select
-                        value={outputLang}
-                        onChange={(e) => setOutputLang(e.target.value as OutputLanguage)}
-                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-2"
-                      >
-                        <option value="id">ID</option>
-                        <option value="en">EN</option>
-                      </select>
-                      <select
-                        value={currency}
-                        onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-2"
-                      >
-                        <option value="IDR">IDR</option>
-                        <option value="USD">USD</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">Attach Annual Report / Brief</label>
-                    <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-[var(--text-secondary)] hover:border-emerald-500 hover:text-emerald-500">
-                      <Paperclip className="h-3.5 w-3.5" />
-                      {attachedFiles.length > 0 ? `${attachedFiles.length} file(s) ready` : "PDF / DOCX / XLSX"}
-                      <input
-                        type="file"
-                        multiple
-                        accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
-                        onChange={(e) => setAttachedFiles(Array.from(e.target.files || []))}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">Website URL (Optional)</label>
-                    <input
-                      value={websiteUrl}
-                      onChange={(e) => setWebsiteUrl(e.target.value)}
-                      placeholder="https://company.co.id (AI will scrape live context)"
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block font-medium text-[var(--text-secondary)]">Insider Field Intel / Notes (Optional)</label>
-                    <input
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Contoh: CFO minta full OpEx, kontrak incumbent habis Q4, 80 cabang..."
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                    />
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </form>
-      </div>
-
-      {/* 4 Live Portfolio Bento KPI Cards (Zero Placeholders!) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-            <span>Proactive Pipeline (3-Yr)</span>
-            <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500">
-              {metrics.total_accounts} accounts
+      {/* Visual Analytics Trio (Stripe / Pepper / Fitshop Inspired — 100% Real Live Data) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Card 1: Pipeline Value + Real Bar Chart */}
+        <div className="surface-card flex flex-col justify-between p-5 lg:col-span-5">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="text-[13px] font-medium text-[var(--text-muted)]">Pipeline value</div>
+              <div className="mt-1 tabular-nums text-[28px] font-semibold leading-tight tracking-[-0.03em] text-[var(--text-primary)]">
+                {formatMoney(metrics.total_opportunity_idr, "IDR")}
+              </div>
+            </div>
+            <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-strong)]">
+              3-year
             </span>
           </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            {formatMoney(metrics.total_opportunity_idr, "IDR")}
-          </div>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            {metrics.total_opportunity_idr > 0
-              ? "Proportional 3-Yr opportunity across accounts"
-              : "Launch Auto-Pilot above to size your first account"}
-          </p>
-          <div className="mt-4 flex h-10 items-end gap-1.5">
-            {sparkBars.map((h, i) => (
-              <div
-                key={i}
-                style={{ height: `${h}%` }}
-                className={`flex-1 rounded-t-md transition-all ${
-                  metrics.total_opportunity_idr > 0 ? "bg-emerald-500/80" : "bg-[var(--bg-subtle)]"
-                }`}
-              />
-            ))}
-          </div>
-        </div>
 
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-            <span>Avg Account Readiness</span>
-            <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
-              MEDDPICC + Red-Team
-            </span>
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight">
-              {metrics.avg_readiness_score !== null ? `${metrics.avg_readiness_score}/100` : "—"}
-            </span>
-            {metrics.avg_readiness_score !== null && (
-              <span className="text-xs font-medium text-emerald-500">
-                {metrics.avg_readiness_score >= 80 ? "Executive Ready" : "In Discovery"}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            {metrics.avg_readiness_score !== null
-              ? "Hardened by autonomous Red-Team critique"
-              : "No account evaluations yet"}
-          </p>
-          <div className="mt-5 h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-            <div
-              className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-              style={{ width: `${metrics.avg_readiness_score ?? 0}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="text-xs font-medium text-[var(--text-muted)]">Account Plan Stages</div>
-          <div className="mt-2 flex items-center gap-4">
-            <div className="relative h-20 w-20 shrink-0">
+          <div className="mt-4 h-[108px] w-full">
+            {pipelineChartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={stageChartData}
-                    dataKey="value"
-                    innerRadius={26}
-                    outerRadius={38}
-                    paddingAngle={accounts.length > 0 ? 3 : 0}
-                    stroke="none"
-                  >
-                    {stageChartData.map((entry, idx) => (
-                      <Cell key={idx} fill={entry.color} />
-                    ))}
-                  </Pie>
+                <BarChart data={pipelineChartData} margin={{ top: 6, right: 4, left: 4, bottom: 0 }}>
+                  <XAxis
+                    dataKey="name"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                  />
                   <Tooltip
+                    cursor={{ fill: "var(--bg-subtle)" }}
+                    formatter={(val) => [`Rp ${val} M`, "3-yr value"]}
                     contentStyle={{
-                      background: "var(--bg-surface)",
-                      border: "1px solid var(--border-subtle)",
+                      backgroundColor: "var(--bg-surface)",
+                      border: "1px solid var(--border-hairline)",
                       borderRadius: "10px",
                       fontSize: "12px",
+                      color: "var(--text-primary)",
+                      boxShadow: "0 8px 20px rgba(0,0,0,0.08)",
                     }}
                   />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-sm font-bold">{accounts.length}</span>
-                <span className="text-[9px] text-[var(--text-muted)]">Total</span>
-              </div>
-            </div>
-            <div className="space-y-1.5 text-xs">
-              {accounts.length === 0 ? (
-                <span className="text-[var(--text-muted)]">0 accounts yet</span>
-              ) : (
-                stageChartData.map((s) => (
-                  <div key={s.name} className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
-                    <span className="text-[var(--text-secondary)]">{s.name}</span>
-                    <span className="font-semibold">{s.value}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="text-xs font-medium text-[var(--text-muted)]">Verified Signals &amp; Alerts</div>
-          <div className="mt-2 flex items-center gap-4">
-            <div className="relative h-20 w-20 shrink-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={signalChartData}
+                  <Bar
                     dataKey="value"
-                    innerRadius={26}
-                    outerRadius={38}
-                    paddingAngle={metrics.total_signals > 0 ? 3 : 0}
-                    stroke="none"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={44}
+                    onClick={(d) => {
+                      const payload = d as unknown as { accountId?: string };
+                      if (payload?.accountId) onSelectAccount(payload.accountId);
+                    }}
+                    className="cursor-pointer"
                   >
-                    {signalChartData.map((entry, idx) => (
-                      <Cell key={idx} fill={entry.color} />
+                    {pipelineChartData.map((_, idx) => (
+                      <Cell
+                        key={idx}
+                        fill={idx === 0 ? "#10B981" : idx === 1 ? "#2563EB" : "#4F46E5"}
+                      />
                     ))}
-                  </Pie>
-                </PieChart>
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-sm font-bold">{metrics.total_signals}</span>
-                <span className="text-[9px] text-[var(--text-muted)]">Bukti</span>
+            ) : (
+              <div className="flex h-full items-center justify-center rounded-lg bg-[var(--bg-app)] text-[12.5px] text-[var(--text-muted)]">
+                Analyze an account to visualize deal sizing
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Card 2: Deal Readiness Radial Gauge */}
+        <div className="surface-card flex flex-col justify-between p-5 lg:col-span-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[13px] font-medium text-[var(--text-muted)]">Deal readiness</span>
+            <span className="text-[12px] text-[var(--text-muted)]">Average</span>
+          </div>
+
+          <div className="mt-3 flex items-center gap-6">
+            <div className="relative flex h-[104px] w-[104px] shrink-0 items-center justify-center">
+              <svg width="104" height="104" viewBox="0 0 104 104" className="-rotate-90">
+                <circle
+                  cx="52"
+                  cy="52"
+                  r={ringR}
+                  fill="none"
+                  stroke="var(--bg-subtle)"
+                  strokeWidth="9"
+                />
+                {metrics.avg_readiness_score !== null && (
+                  <circle
+                    cx="52"
+                    cy="52"
+                    r={ringR}
+                    fill="none"
+                    stroke={scoreColor(metrics.avg_readiness_score)}
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    strokeDasharray={ringC}
+                    strokeDashoffset={ringDash}
+                    style={{ transition: "stroke-dashoffset 0.5s ease" }}
+                  />
+                )}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="tabular-nums text-[22px] font-semibold leading-none text-[var(--text-primary)]">
+                  {metrics.avg_readiness_score !== null ? Math.round(metrics.avg_readiness_score) : "—"}
+                </span>
+                <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">/ 100</span>
               </div>
             </div>
-            <div className="space-y-1.5 text-xs">
-              {metrics.total_signals === 0 ? (
-                <span className="text-[var(--text-muted)]">Auto-harvested via OSINT</span>
-              ) : (
-                <>
-                  <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-blue-500" />
-                    <span className="text-[var(--text-secondary)]">Verified</span>
-                    <span className="font-semibold">{metrics.total_signals}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                    <span className="text-[var(--text-secondary)]">Delta Alert</span>
-                    <span className="font-semibold text-emerald-500">{metrics.total_deltas}</span>
-                  </div>
-                </>
-              )}
+
+            <div className="flex-1 space-y-2.5 text-[13px]">
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">Sources</span>
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">{metrics.total_signals}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">New alerts</span>
+                <span className="tabular-nums font-semibold text-[var(--accent-strong)]">
+                  {metrics.total_deltas > 0 ? `+${metrics.total_deltas}` : "0"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">Auto runs</span>
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">
+                  {automation?.total_autonomous_runs ?? 0}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 3: Stage Breakdown Donut (Pepper Deals style) */}
+        <div className="surface-card flex flex-col justify-between p-5 lg:col-span-3">
+          <div className="text-[13px] font-medium text-[var(--text-muted)]">Stages</div>
+
+          <div className="mt-3 flex items-center gap-4">
+            <div className="relative flex h-[88px] w-[88px] shrink-0 items-center justify-center">
+              <svg width="88" height="88" viewBox="0 0 88 88" className="-rotate-90">
+                <circle cx="44" cy="44" r={donutR} fill="none" stroke="var(--bg-subtle)" strokeWidth="9" />
+                {stageStats.count > 0 && (
+                  <>
+                    <circle
+                      cx="44"
+                      cy="44"
+                      r={donutR}
+                      fill="none"
+                      stroke="#10B981"
+                      strokeWidth="9"
+                      strokeDasharray={`${segApproved} ${donutC}`}
+                      strokeDashoffset={0}
+                    />
+                    <circle
+                      cx="44"
+                      cy="44"
+                      r={donutR}
+                      fill="none"
+                      stroke="#F59E0B"
+                      strokeWidth="9"
+                      strokeDasharray={`${segPending} ${donutC}`}
+                      strokeDashoffset={-segApproved}
+                    />
+                    <circle
+                      cx="44"
+                      cy="44"
+                      r={donutR}
+                      fill="none"
+                      stroke="#2563EB"
+                      strokeWidth="9"
+                      strokeDasharray={`${segDraft} ${donutC}`}
+                      strokeDashoffset={-(segApproved + segPending)}
+                    />
+                  </>
+                )}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="tabular-nums text-[18px] font-semibold leading-none text-[var(--text-primary)]">
+                  {stageStats.count}
+                </span>
+                <span className="text-[10.5px] text-[var(--text-muted)]">Total</span>
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-2 text-[12.5px]">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                  Approved
+                </span>
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">{stageStats.approved}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                  Pending
+                </span>
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">{stageStats.pending}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
+                  Draft
+                </span>
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">{stageStats.draft}</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Filter & View Bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search accounts..."
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-          <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-xs">
-            {[
-              { id: "ALL", label: "All" },
-              { id: "WAITING_APPROVAL", label: "Review Ready" },
-              { id: "COMPLETED", label: "Approved" },
-              { id: "IDLE", label: "Draft" },
-            ].map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setStageFilter(f.id)}
-                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                  stageFilter === f.id
-                    ? "bg-emerald-500 text-white"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
+      {/* Accounts Table Card */}
+      <div className="surface-card overflow-hidden">
+        {/* Table Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                strokeWidth={1.75}
+              />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter accounts..."
+                className="h-8 w-52 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] pl-8 pr-3 text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]"
+              />
+            </div>
 
-        <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-          <button
-            onClick={() => setViewMode("grid")}
-            className={`rounded-lg p-1.5 ${viewMode === "grid" ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}
-          >
-            <LayoutGrid className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => setViewMode("table")}
-            className={`rounded-lg p-1.5 ${viewMode === "table" ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}
-          >
-            <List className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Account Cards */}
-      {loading ? (
-        <div className="flex items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-sm text-[var(--text-muted)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin text-emerald-500" /> Loading target accounts...
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-14 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500">
-            <Building2 className="h-6 w-6" />
+            <div className="flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "waiting", label: "Pending" },
+                  { id: "approved", label: "Approved" },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setStatusFilter(f.id)}
+                  className={`rounded-md px-3 py-1 font-medium transition-all ${
+                    statusFilter === f.id
+                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <h3 className="mt-4 text-base font-semibold">
-            {accounts.length === 0 ? "Workspace kosong — ketik nama perusahaan di kotak Auto-Pilot di atas!" : "No matching accounts"}
-          </h3>
-          <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
-            Cukup 1 nama perusahaan → AI otomatis riset berita, petakan Buying Committee, susun Strategic Account Plan PDF 5 halaman &amp; 7-Slide Executive Pitch Deck.
-          </p>
-        </div>
-      ) : viewMode === "grid" ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {filtered.map((acc) => (
-            <motion.div
-              key={acc.account_id}
-              whileHover={{ y: -2 }}
-              onClick={() => onSelectAccount(acc.account_id)}
-              className="group cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 transition hover:border-emerald-500/60"
+
+          <div className="flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5">
+            <button
+              onClick={() => setViewMode("table")}
+              title="Table"
+              className={`rounded-md p-1.5 transition-all ${
+                viewMode === "table"
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)]"
+              }`}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="truncate text-base font-semibold group-hover:text-emerald-500 transition">
-                      {acc.company_name}
-                    </h3>
-                    {acc.delta_signal_count > 0 && (
-                      <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
-                        +{acc.delta_signal_count} delta
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">{acc.industry}</p>
-                </div>
-                <StatusBadge status={acc.latest_run_status} />
-              </div>
-
-              <p className="mt-3 line-clamp-2 text-xs text-[var(--text-secondary)]">{acc.objective}</p>
-
-              <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-app)] p-3 text-xs">
-                <div>
-                  <div className="text-[10px] text-[var(--text-muted)]">Est. Value</div>
-                  <div className="mt-0.5 font-semibold text-emerald-500">
-                    {acc.latest_opportunity_idr > 0 ? formatMoney(acc.latest_opportunity_idr, acc.currency) : "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-[var(--text-muted)]">Readiness</div>
-                  <div className="mt-0.5 font-semibold">
-                    {acc.latest_readiness_score !== null ? `${acc.latest_readiness_score}/100` : "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-[var(--text-muted)]">Signals</div>
-                  <div className="mt-0.5 font-semibold">{acc.signal_count} bukti</div>
-                </div>
-              </div>
-
-              <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
-                <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                  <span className="inline-flex items-center gap-1"><FileText className="h-3 w-3" /> Plan PDF</span>
-                  <span className="inline-flex items-center gap-1"><Presentation className="h-3 w-3" /> Deck</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      setScanningId(acc.account_id);
-                      try {
-                        await onTriggerAutomation(acc.account_id);
-                      } finally {
-                        setScanningId(null);
-                      }
-                    }}
-                    disabled={scanningId === acc.account_id}
-                    title="Trigger Auto-Watchlist Scan & Alert"
-                    className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-[var(--text-muted)] transition hover:border-emerald-500 hover:text-emerald-500"
-                  >
-                    {scanningId === acc.account_id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Radar className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteAccount(acc.account_id);
-                    }}
-                    title="Delete Account"
-                    className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-[var(--text-muted)] transition hover:border-rose-500 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-500">
-                    Open <ArrowUpRight className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-              </div>
-            </motion.div>
-          ))}
+              <List className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              onClick={() => setViewMode("grid")}
+              title="Cards"
+              className={`rounded-md p-1.5 transition-all ${
+                viewMode === "grid"
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              <tr>
-                <th className="px-5 py-3">Company</th>
-                <th className="px-4 py-3">Industry</th>
-                <th className="px-4 py-3">Signals</th>
-                <th className="px-4 py-3">3-Yr Value</th>
-                <th className="px-4 py-3">Readiness</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {filtered.map((acc) => (
-                <tr
+
+        {/* Body */}
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-[13px] text-[var(--text-muted)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            Loading accounts...
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="px-6 py-14 text-center">
+            <div className="text-[14px] font-medium text-[var(--text-primary)]">No accounts yet</div>
+            <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+              Type any company name above and click Analyze.
+            </p>
+          </div>
+        ) : viewMode === "table" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-app)]/70 text-[12px] font-medium text-[var(--text-muted)]">
+                  <th className="py-3 pl-5 pr-4 font-medium">Company</th>
+                  <th className="px-4 py-3 font-medium">KYC Risk</th>
+                  <th className="px-4 py-3 text-right font-medium">Deal Value</th>
+                  <th className="px-6 py-3 font-medium">Readiness</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="py-3 pl-4 pr-5 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-hairline)] text-[13.5px]">
+                {filtered.map((acc) => {
+                  const tone = monogramTone(acc.industry);
+                  const st = statusPill(acc.latest_run_status);
+                  const rk = riskPill(acc.latest_kyc_risk);
+                  const sc = acc.latest_readiness_score;
+                  return (
+                    <tr
+                      key={acc.account_id}
+                      onClick={() => onSelectAccount(acc.account_id)}
+                      className="group cursor-pointer transition-colors hover:bg-[var(--bg-app)]/80"
+                    >
+                      <td className="py-3.5 pl-5 pr-4">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-[12px] font-semibold"
+                            style={{ backgroundColor: tone.bg, color: tone.fg }}
+                          >
+                            {companyMonogram(acc.company_name)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-semibold text-[var(--text-primary)]">
+                                {acc.company_name}
+                              </span>
+                              {acc.delta_signal_count > 0 && (
+                                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-strong)]">
+                                  +{acc.delta_signal_count}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[12px] text-[var(--text-muted)]">{shortSector(acc.industry)}</div>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5">
+                        <span
+                          className="inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+                          style={{ backgroundColor: rk.bg, color: rk.fg }}
+                        >
+                          {rk.label}
+                        </span>
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 text-right tabular-nums font-semibold text-[var(--text-primary)]">
+                        {acc.latest_opportunity_idr > 0 ? formatMoney(acc.latest_opportunity_idr, acc.currency) : "—"}
+                      </td>
+
+                      <td className="whitespace-nowrap px-6 py-3.5">
+                        {sc !== null ? (
+                          <div className="flex items-center gap-2.5">
+                            <div className="h-2 w-20 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                              <div
+                                className="h-full rounded-full"
+                                style={{ width: `${sc}%`, backgroundColor: scoreColor(sc) }}
+                              />
+                            </div>
+                            <span className="tabular-nums font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
+                              {sc}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[var(--text-muted)]">—</span>
+                        )}
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5">
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+                          style={{ backgroundColor: st.bg, color: st.fg }}
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: st.fg }} />
+                          {st.label}
+                        </span>
+                      </td>
+
+                      <td
+                        className="whitespace-nowrap py-3.5 pl-4 pr-5 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => onSelectAccount(acc.account_id)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-strong)]"
+                          >
+                            Open
+                            <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            onClick={async () => {
+                              setScanningId(acc.account_id);
+                              try {
+                                await onTriggerAutomation(acc.account_id);
+                              } finally {
+                                setScanningId(null);
+                              }
+                            }}
+                            disabled={scanningId === acc.account_id}
+                            title="Scan news now"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            {scanningId === acc.account_id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Radar className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            )}
+                          </button>
+                          <button
+                            onClick={() => onDeleteAccount(acc.account_id)}
+                            title="Delete"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2 lg:grid-cols-3">
+            {filtered.map((acc) => {
+              const tone = monogramTone(acc.industry);
+              const st = statusPill(acc.latest_run_status);
+              const sc = acc.latest_readiness_score;
+              return (
+                <div
                   key={acc.account_id}
                   onClick={() => onSelectAccount(acc.account_id)}
-                  className="cursor-pointer transition hover:bg-[var(--bg-subtle)]/50"
+                  className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 transition-all hover:border-[var(--accent)]"
                 >
-                  <td className="px-5 py-3.5 font-medium">{acc.company_name}</td>
-                  <td className="px-4 py-3.5 text-xs text-[var(--text-muted)]">{acc.industry}</td>
-                  <td className="px-4 py-3.5 text-xs">{acc.signal_count}</td>
-                  <td className="px-4 py-3.5 text-xs font-semibold text-emerald-500">
-                    {acc.latest_opportunity_idr > 0 ? formatMoney(acc.latest_opportunity_idr, acc.currency) : "—"}
-                  </td>
-                  <td className="px-4 py-3.5 text-xs">
-                    {acc.latest_readiness_score !== null ? `${acc.latest_readiness_score}/100` : "—"}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <StatusBadge status={acc.latest_run_status} />
-                  </td>
-                  <td className="px-4 py-3.5 text-right">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteAccount(acc.account_id);
-                      }}
-                      className="rounded-lg p-1.5 text-[var(--text-muted)] hover:text-rose-500"
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-[12px] font-semibold"
+                        style={{ backgroundColor: tone.bg, color: tone.fg }}
+                      >
+                        {companyMonogram(acc.company_name)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[var(--text-primary)]">{acc.company_name}</div>
+                        <div className="text-[12px] text-[var(--text-muted)]">{shortSector(acc.industry)}</div>
+                      </div>
+                    </div>
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+                      style={{ backgroundColor: st.bg, color: st.fg }}
                     >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                      {st.label}
+                    </span>
+                  </div>
+
+                  <div className="mt-4 flex items-end justify-between border-t border-[var(--border-hairline)] pt-3">
+                    <div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Deal value</div>
+                      <div className="tabular-nums text-[17px] font-semibold text-[var(--text-primary)]">
+                        {acc.latest_opportunity_idr > 0 ? formatMoney(acc.latest_opportunity_idr, acc.currency) : "—"}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11.5px] text-[var(--text-muted)]">Readiness</div>
+                      <div className="tabular-nums text-[15px] font-semibold" style={{ color: scoreColor(sc) }}>
+                        {sc !== null ? `${sc}/100` : "—"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

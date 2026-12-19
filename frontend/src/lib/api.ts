@@ -42,6 +42,67 @@ async function req<T>(path: string, init: RequestInit = {}, token?: string | nul
   return res.json();
 }
 
+export interface StreamProgressEvent {
+  type: "progress" | "heartbeat" | "complete" | "error";
+  step?: string;
+  status?: "running" | "done" | "error";
+  message?: string;
+  detail?: string;
+  elapsed_s?: number;
+  payload?: unknown;
+}
+
+async function consumeSsePost<T>(
+  path: string,
+  body: Record<string, unknown>,
+  token: string | null | undefined,
+  onEvent: (evt: StreamProgressEvent) => void,
+): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: buildHeaders(token, true),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || `Request failed (${res.status})`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("Streaming response unavailable.");
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalPayload: T | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      const line = part.split("\n").find((l) => l.startsWith("data: "));
+      if (!line) continue;
+      try {
+        const evt = JSON.parse(line.slice(6)) as StreamProgressEvent;
+        onEvent(evt);
+        if (evt.type === "error") {
+          throw new Error(evt.message || "Live AI stream error");
+        }
+        if (evt.type === "complete") {
+          finalPayload = evt.payload as T;
+        }
+      } catch (e) {
+        if (e instanceof Error && !e.message.includes("JSON")) throw e;
+      }
+    }
+  }
+  if (!finalPayload) {
+    throw new Error("Stream ended without completion payload.");
+  }
+  return finalPayload;
+}
+
 export async function downloadFile(path: string, filename: string, token?: string | null): Promise<void> {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: buildHeaders(token, false),
@@ -71,10 +132,19 @@ export function formatMoney(idr: number, currency: CurrencyCode = "IDR"): string
   return `Rp ${idr.toLocaleString("id-ID")}`;
 }
 
+export function companyMonogram(name: string): string {
+  const words = name
+    .replace(/\b(PT|CV|Tbk|Persero|Indonesia|Group)\b/gi, "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  return (words[0] || name || "AC").slice(0, 2).toUpperCase();
+}
+
 export const api = {
   health: (token?: string | null) => req<Record<string, unknown>>("/api/v1/health", {}, token),
 
-  // Zero-Friction 1-Box Auto-Pilot Launchpad (supports optional PDF/DOCX/XLSX files!)
   autopilotLaunch: (
     payload: {
       target_prompt: string;
@@ -114,6 +184,27 @@ export const api = {
       automation_rule: WatchRule;
     }>("/api/v1/autopilot/launch", { method: "POST", body: JSON.stringify(payload) }, token);
   },
+
+  autopilotLaunchStream: (
+    payload: {
+      target_prompt: string;
+      notes?: string;
+      website_url?: string;
+      execution_mode: ExecutionMode;
+      output_language: OutputLanguage;
+      currency: CurrencyCode;
+      watch_interval_hours: number;
+    },
+    token: string | null | undefined,
+    onEvent: (evt: StreamProgressEvent) => void,
+  ) =>
+    consumeSsePost<{
+      account: AccountRecord;
+      profile: CompanyProfile;
+      signals_added: number;
+      run: AgentRunState;
+      automation_rule: WatchRule;
+    }>("/api/v1/autopilot/launch-stream", payload as unknown as Record<string, unknown>, token, onEvent),
 
   listAccounts: (token?: string | null) =>
     req<{ accounts: AccountRecord[]; metrics: PortfolioMetrics }>("/api/v1/accounts", {}, token),
@@ -175,7 +266,6 @@ export const api = {
       signals: SignalItem[];
     }>(`/api/v1/accounts/${accountId}/watchlist/scan`, { method: "POST" }, token),
 
-  // Real Background Automation Engine
   automationStatus: (token?: string | null) => req<AutomationStatus>("/api/v1/automation/status", {}, token),
 
   setWatchSchedule: (
@@ -216,6 +306,67 @@ export const api = {
     req<{ run: AgentRunState; account: AccountRecord }>(
       `/api/v1/accounts/${accountId}/agent/run`,
       { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+
+  runAgentStream: (
+    accountId: string,
+    payload: {
+      execution_mode: ExecutionMode;
+      output_language: OutputLanguage;
+      currency: CurrencyCode;
+      incumbent_competitor?: string;
+      focus_objective?: string;
+      field_intel_override?: string;
+      auto_osint?: boolean;
+    },
+    token: string | null | undefined,
+    onEvent: (evt: StreamProgressEvent) => void,
+  ) =>
+    consumeSsePost<{ run: AgentRunState; account: AccountRecord }>(
+      `/api/v1/accounts/${accountId}/agent/run-stream`,
+      payload as unknown as Record<string, unknown>,
+      token,
+      onEvent,
+    ),
+
+  updateRunSizing: (
+    accountId: string,
+    runId: string,
+    items: Array<{ index: number; unit_count: number; unit_monthly_idr?: number; unit_otc_idr?: number }>,
+    token?: string | null,
+  ) =>
+    req<{ run: AgentRunState; account: AccountRecord }>(
+      `/api/v1/accounts/${accountId}/runs/${runId}/sizing`,
+      { method: "PATCH", body: JSON.stringify({ items }) },
+      token,
+    ),
+
+  saveDealBuilder: (
+    accountId: string,
+    runId: string,
+    payload: {
+      contract_months: number;
+      items: Array<{
+        treatment: string;
+        solution_name: string;
+        matched_sku: string;
+        pricing_source: "catalog" | "ai_estimate";
+        billing_model: string;
+        unit_count: number;
+        unit_label: string;
+        unit_otc_idr: number;
+        unit_monthly_idr: number;
+        phase: string;
+        rationale: string;
+        sizing_assumption: string;
+      }>;
+    },
+    token?: string | null,
+  ) =>
+    req<{ run: AgentRunState; account: AccountRecord }>(
+      `/api/v1/accounts/${accountId}/runs/${runId}/deal-builder`,
+      { method: "PUT", body: JSON.stringify(payload) },
       token,
     ),
 
@@ -272,8 +423,142 @@ export const api = {
     ),
 
   suiteSync: (token?: string | null) => req<SuiteSyncData>("/api/v1/suite/sync", {}, token),
+  autoResearchCompany: (
+    payload: { company_name: string; website_url?: string; notes?: string },
+    token?: string | null,
+  ) =>
+    req<{
+      seller_profile: Record<string, unknown>;
+      suggested_catalog: Array<{
+        service_id: string;
+        name: string;
+        treatment: string;
+        billing_model: string;
+        uom: string;
+        otc_idr: number;
+        mrc_idr: number;
+        margin_pct: number;
+        notes: string;
+      }>;
+      model_used: string;
+      grounded_search: boolean;
+      grounding_sources: Array<{ title: string; url: string }>;
+    }>("/api/v1/company/auto-research", { method: "POST", body: JSON.stringify(payload) }, token),
+  saveCompanyProfile: (payload: Record<string, unknown>, token?: string | null) =>
+    req<{ seller_profile: Record<string, unknown>; profile_sync_status: string }>(
+      "/api/v1/company/profile",
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    ),
+  deleteMemory: (memoryId: string, token?: string | null) =>
+    req<{ deleted: boolean }>(`/api/v1/memory/${encodeURIComponent(memoryId)}`, { method: "DELETE" }, token),
+  uploadCompanyDocs: (files: File[], token?: string | null) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    return req<{ added: Array<Record<string, unknown>>; kb_count: number }>(
+      "/api/v1/company/documents",
+      { method: "POST", body: fd },
+      token,
+    );
+  },
+  deleteCompanyDoc: (docId: string, token?: string | null) =>
+    req<{ deleted: boolean }>(`/api/v1/company/documents/${docId}`, { method: "DELETE" }, token),
+  searchCompanyKb: (query: string, topK = 6, token?: string | null) =>
+    req<{
+      query: string;
+      count: number;
+      hits: Array<{
+        chunk_id: string;
+        doc_id: string;
+        filename: string;
+        page_number: number;
+        content: string;
+        score: number;
+        source: string;
+      }>;
+    }>("/api/v1/company/kb/search", { method: "POST", body: JSON.stringify({ query, top_k: topK }) }, token),
+  addCompanyCatalogItem: (payload: Record<string, unknown>, token?: string | null) =>
+    req<{ item: Record<string, unknown>; rate_card_count: number }>(
+      "/api/v1/company/catalog",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+  saveCatalogBulk: (items: Array<Record<string, unknown>>, token?: string | null) =>
+    req<{ saved_count: number; rate_card_count: number }>(
+      "/api/v1/company/catalog/bulk",
+      { method: "POST", body: JSON.stringify({ items }) },
+      token,
+    ),
+  extractCatalogFromFile: (file: File, token?: string | null) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{
+      summary: string;
+      source_name: string;
+      model_used: string;
+      items: Array<{
+        service_id: string;
+        name: string;
+        treatment: string;
+        billing_model: string;
+        uom: string;
+        otc_idr: number;
+        mrc_idr: number;
+        margin_pct: number;
+        notes: string;
+      }>;
+    }>("/api/v1/company/catalog/extract-file", { method: "POST", body: fd }, token);
+  },
+  extractCatalogFromText: (text: string, sourceName = "Pasted Quotation", token?: string | null) =>
+    req<{
+      summary: string;
+      source_name: string;
+      model_used: string;
+      items: Array<{
+        service_id: string;
+        name: string;
+        treatment: string;
+        billing_model: string;
+        uom: string;
+        otc_idr: number;
+        mrc_idr: number;
+        margin_pct: number;
+        notes: string;
+      }>;
+    }>(
+      "/api/v1/company/catalog/extract-text",
+      { method: "POST", body: JSON.stringify({ text, source_name: sourceName }) },
+      token,
+    ),
+  importCompanyCatalog: (file: File, token?: string | null) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{ imported_count: number; rate_card_count: number }>(
+      "/api/v1/company/catalog/import",
+      { method: "POST", body: fd },
+      token,
+    );
+  },
+  deleteCompanyCatalogItem: (serviceId: string, token?: string | null) =>
+    req<{ deleted: boolean }>(`/api/v1/company/catalog/${encodeURIComponent(serviceId)}`, { method: "DELETE" }, token),
   getVault: (token?: string | null) => req<VaultSummary>("/api/v1/vault", {}, token),
   saveVault: (payload: Record<string, unknown>, token?: string | null) =>
     req<VaultSummary>("/api/v1/vault", { method: "POST", body: JSON.stringify(payload) }, token),
+  scanVaultModels: (
+    payload: {
+      provider: "gemini" | "vertex" | "openai";
+      api_key?: string;
+      openai_base_url?: string;
+      vertex_service_account_json?: string;
+      vertex_project_id?: string;
+      vertex_location?: string;
+    },
+    token?: string | null,
+  ) =>
+    req<{
+      provider: "gemini" | "vertex" | "openai";
+      count: number;
+      models: Array<{ id: string; label: string; meta: string }>;
+    }>("/api/v1/vault/models", { method: "POST", body: JSON.stringify(payload) }, token),
   clearVault: (token?: string | null) => req<{ cleared: boolean }>("/api/v1/vault", { method: "DELETE" }, token),
 };

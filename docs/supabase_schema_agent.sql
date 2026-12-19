@@ -141,3 +141,50 @@ create policy "Users manage own agent_audit_logs"
 
 create index if not exists idx_agent_audit_user_time
   on public.agent_audit_logs (user_id, timestamp desc);
+
+-- ----------------------------------------------------------------------------
+-- 6. Seller Company Profile (`My Company` — Shared across App #1–#4!)
+-- ----------------------------------------------------------------------------
+create table if not exists public.seller_profiles (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  company_name text not null default '',
+  business_unit text not null default '',
+  payload_json jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.seller_profiles enable row level security;
+
+drop policy if exists "Users manage own seller_profiles" on public.seller_profiles;
+create policy "Users manage own seller_profiles"
+  on public.seller_profiles
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- ----------------------------------------------------------------------------
+-- 7. Cumulative AI Learning Memory ("Every input makes the AI smarter")
+-- ----------------------------------------------------------------------------
+create table if not exists public.agent_memory (
+  memory_id text primary key,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  account_id text not null default '',
+  company_name text not null default '',
+  industry text not null default '',
+  memory_type text not null default 'field_intel',
+  summary text not null,
+  detail_json jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+alter table public.agent_memory enable row level security;
+
+drop policy if exists "Users manage own agent_memory" on public.agent_memory;
+create policy "Users manage own agent_memory"
+  on public.agent_memory
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create index if not exists idx_agent_memory_user_time
+  on public.agent_memory (user_id, created_at desc);

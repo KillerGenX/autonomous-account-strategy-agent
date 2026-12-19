@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas for AccountPilot v2.0 — Autonomous Enterprise Account Strategy Agent."""
+"""Strict Pydantic v2 schemas for AccountPilot v3.0 — Enterprise Account Strategy Workstation."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 OutputLanguage = Literal["id", "en"]
 CurrencyCode = Literal["IDR", "USD"]
 ExecutionMode = Literal["free_python", "live_byok"]
+AudienceMode = Literal["client", "internal"]
+KycRiskRating = Literal["Low Risk", "Moderate Risk", "High Scrutiny"]
 WebhookChannel = Literal["slack", "teams", "discord", "n8n", "crm", "custom"]
 SignalSourceType = Literal[
     "web_search",
@@ -59,27 +61,27 @@ class AutopilotLaunchRequest(BaseModel):
 
 
 class AccountCreateRequest(BaseModel):
-    company_name: str = Field(..., min_length=2, max_length=160)
-    industry: str = Field(default="Auto-Detect by AI", max_length=100)
+    company_name: str = Field(..., min_length=2, max_length=200)
+    industry: str = Field(default="Auto-Detect by AI", max_length=160)
     website_url: str = Field(default="", max_length=300)
-    objective: str = Field(default="", max_length=240)
-    incumbent_competitor: str = Field(default="", max_length=160)
+    objective: str = Field(default="", max_length=600)
+    incumbent_competitor: str = Field(default="", max_length=400)
     output_language: OutputLanguage = "id"
     currency: CurrencyCode = "IDR"
     watchlist_enabled: bool = True
-    notes: str = Field(default="", max_length=4000)
+    notes: str = Field(default="", max_length=6000)
 
 
 class AccountUpdateRequest(BaseModel):
-    company_name: str | None = Field(default=None, min_length=2, max_length=160)
-    industry: str | None = Field(default=None, max_length=100)
+    company_name: str | None = Field(default=None, min_length=2, max_length=200)
+    industry: str | None = Field(default=None, max_length=160)
     website_url: str | None = Field(default=None, max_length=300)
-    objective: str | None = Field(default=None, max_length=240)
-    incumbent_competitor: str | None = Field(default=None, max_length=160)
+    objective: str | None = Field(default=None, max_length=600)
+    incumbent_competitor: str | None = Field(default=None, max_length=400)
     output_language: OutputLanguage | None = None
     currency: CurrencyCode | None = None
     watchlist_enabled: bool | None = None
-    notes: str | None = Field(default=None, max_length=4000)
+    notes: str | None = Field(default=None, max_length=6000)
 
 
 class WatchScheduleRequest(BaseModel):
@@ -97,6 +99,105 @@ class CompanyProfile(BaseModel):
     likely_incumbent: str
     recommended_wedge: str
     search_queries: list[str] = Field(default_factory=list)
+
+
+class KycProfile(BaseModel):
+    """Enterprise Corporate KYC, Ownership, Operational Scale & Credit Risk Snapshot."""
+
+    legal_entity: str
+    ownership_status: str
+    stock_ticker: str = ""
+    headquarters: str
+    core_business: str = ""
+    operational_scale: str
+    geographic_footprint: str
+    estimated_it_spend_tier: str
+    kyc_credit_risk: KycRiskRating = "Low Risk"
+    recommended_payment_terms: str
+    npwp_nib_compliance_note: str
+    capex_cycle: str
+    installed_tech_stack: list[str] = Field(default_factory=list)
+    key_executives: list[str] = Field(default_factory=list)
+    regulatory_mandates: list[str] = Field(default_factory=list)
+    operational_challenges: list[str] = Field(default_factory=list)
+
+
+class SellerCompanyProfile(BaseModel):
+    """User's own company context (where the Solution Architect works) used to tailor sizing & pitch decks."""
+
+    company_name: str = ""
+    business_unit: str = ""
+    tagline: str = ""
+    core_offerings: list[str] = Field(default_factory=list)
+    key_differentiators: list[str] = Field(default_factory=list)
+    certifications_sla: str = ""
+    presenter_team: str = "Tim Enterprise Solution"
+    updated_at: str = ""
+
+
+class SellerCompanyResearchRequest(BaseModel):
+    """1-box AI Auto-Research for My Company — type company name, AI fills profile & starter SKUs."""
+
+    company_name: str = Field(..., min_length=2, max_length=160)
+    website_url: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=2000)
+
+
+class SellerCatalogItemCreate(BaseModel):
+    service_id: str = ""
+    name: str = Field(..., min_length=2, max_length=160)
+    treatment: TreatmentType = "Connectivity"
+    billing_model: str = "OTC+MRC"
+    uom: str = "Site / Bulan"
+    otc_idr: float = Field(default=0.0, ge=0)
+    mrc_idr: float = Field(default=0.0, ge=0)
+    margin_pct: float = Field(default=35.0, ge=0, le=100)
+    notes: str = ""
+
+
+class SizingOverrideItem(BaseModel):
+    index: int = Field(..., ge=0, le=20)
+    unit_count: float = Field(..., gt=0, le=2000)
+    unit_monthly_idr: float | None = Field(default=None, ge=0)
+    unit_otc_idr: float | None = Field(default=None, ge=0)
+
+
+class SizingOverrideRequest(BaseModel):
+    items: list[SizingOverrideItem] = Field(..., min_length=1, max_length=20)
+
+
+class DealBuilderItem(BaseModel):
+    treatment: TreatmentType = "ICT Service"
+    solution_name: str = Field(..., min_length=2, max_length=160)
+    matched_sku: str = ""
+    pricing_source: Literal["catalog", "ai_estimate"] = "catalog"
+    billing_model: str = "OTC+MRC"
+    unit_count: float = Field(default=1.0, gt=0, le=5000)
+    unit_label: str = "Unit"
+    unit_otc_idr: float = Field(default=0.0, ge=0)
+    unit_monthly_idr: float = Field(default=0.0, ge=0)
+    phase: str = "Core Scale (3-12m)"
+    rationale: str = ""
+    sizing_assumption: str = ""
+
+
+class DealBuilderSaveRequest(BaseModel):
+    contract_months: int = Field(default=36, ge=1, le=120)
+    items: list[DealBuilderItem] = Field(..., min_length=1, max_length=20)
+
+
+class CatalogBulkSaveRequest(BaseModel):
+    items: list[SellerCatalogItemCreate] = Field(..., min_length=1, max_length=100)
+
+
+class CatalogExtractTextRequest(BaseModel):
+    text: str = Field(..., min_length=10, max_length=40000)
+    source_name: str = Field(default="Pasted Quotation", max_length=120)
+
+
+class KbSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+    top_k: int = Field(default=6, ge=1, le=20)
 
 
 class SwotAnalysis(BaseModel):
@@ -211,7 +312,14 @@ class WhiteSpaceOpportunity(BaseModel):
     treatment: TreatmentType
     solution_name: str
     matched_sku: str = ""
+    pricing_source: Literal["catalog", "ai_estimate"] = "ai_estimate"
+    sizing_assumption: str = ""
     billing_model: str = "OTC+MRC"
+    unit_count: float = 1.0
+    unit_label: str = "Unit"
+    unit_otc_idr: float = 0.0
+    unit_monthly_idr: float = 0.0
+    contract_months: int = 36
     deal_value_idr: float
     deal_value_usd: float
     phase: Literal["Quick Win (0-90d)", "Core Scale (3-12m)", "Strategic Expansion (12-36m)"]
@@ -239,7 +347,7 @@ class CompetitorBattlecard(BaseModel):
 
 class PitchSlide(BaseModel):
     slide_number: int
-    layout: Literal["cover", "signals", "pain_coi", "architecture", "commercial", "battlecard", "roadmap"]
+    layout: Literal["cover", "kyc", "signals", "pain_coi", "architecture", "commercial", "battlecard", "roadmap"]
     title: str
     subtitle: str
     key_metric_label: str = ""
@@ -307,6 +415,8 @@ class AgentRunState(BaseModel):
     status: RunStatus
     execution_mode: ExecutionMode
     llm_provider_used: str = "deterministic-python"
+    llm_warning: str = ""
+    seller_company_name: str = ""
     output_language: OutputLanguage = "id"
     currency: CurrencyCode = "IDR"
     readiness_score: int = 0
@@ -317,6 +427,7 @@ class AgentRunState(BaseModel):
     node_traces: list[NodeTrace] = Field(default_factory=list)
     evidence_map: dict[str, dict[str, str]] = Field(default_factory=dict)
     company_profile: CompanyProfile | None = None
+    kyc_profile: KycProfile | None = None
     executive_summary: str = ""
     swot: SwotAnalysis | None = None
     mutual_action_plan: list[ActionPlanMilestone] = Field(default_factory=list)
@@ -328,6 +439,8 @@ class AgentRunState(BaseModel):
     total_opportunity_usd: float = 0.0
     cost_of_inaction_idr: float = 0.0
     cost_of_inaction_usd: float = 0.0
+    cost_of_inaction_basis: str = ""
+    memory_sources_used: list[str] = Field(default_factory=list)
     red_team_critiques: list[RedTeamCritique] = Field(default_factory=list)
     battlecard: CompetitorBattlecard | None = None
     pitch_slides: list[PitchSlide] = Field(default_factory=list)
@@ -357,19 +470,34 @@ class AccountRecord(BaseModel):
     latest_readiness_score: int | None = None
     latest_opportunity_idr: float = 0.0
     latest_run_version: int = 0
+    latest_kyc_risk: str | None = None
+    latest_footprint: str | None = None
     last_scanned_at: str | None = None
     created_at: str
     updated_at: str
 
 
 class ByokVaultSaveRequest(BaseModel):
-    default_provider: Literal["gemini", "openai"] = "gemini"
+    default_provider: Literal["gemini", "vertex", "openai"] = "gemini"
     embedding_mode: Literal["local_free", "byok_api"] = "local_free"
     gemini_api_key: str | None = None
     openai_api_key: str | None = None
     openai_base_url: str | None = None
     gemini_model: str | None = None
     openai_model: str | None = None
+    vertex_service_account_json: str | None = None
+    vertex_project_id: str | None = None
+    vertex_location: str | None = None
+    vertex_model: str | None = None
+
+
+class VaultModelScanRequest(BaseModel):
+    provider: Literal["gemini", "vertex", "openai"] = "gemini"
+    api_key: str | None = None
+    openai_base_url: str | None = None
+    vertex_service_account_json: str | None = None
+    vertex_project_id: str | None = None
+    vertex_location: str | None = None
 
 
 class WatchlistScanResponse(BaseModel):

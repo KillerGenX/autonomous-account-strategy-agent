@@ -1,6 +1,8 @@
 export type OutputLanguage = "id" | "en";
 export type CurrencyCode = "IDR" | "USD";
 export type ExecutionMode = "free_python" | "live_byok";
+export type AudienceMode = "client" | "internal";
+export type KycRiskRating = "Low Risk" | "Moderate Risk" | "High Scrutiny";
 export type WebhookChannel = "slack" | "teams" | "discord" | "n8n" | "crm" | "custom";
 export type RunStatus =
   | "IDLE"
@@ -29,6 +31,8 @@ export interface AccountRecord {
   latest_readiness_score: number | null;
   latest_opportunity_idr: number;
   latest_run_version: number;
+  latest_kyc_risk?: string | null;
+  latest_footprint?: string | null;
   last_scanned_at: string | null;
   created_at: string;
   updated_at: string;
@@ -43,6 +47,36 @@ export interface CompanyProfile {
   likely_incumbent: string;
   recommended_wedge: string;
   search_queries: string[];
+}
+
+export interface KycProfile {
+  legal_entity: string;
+  ownership_status: string;
+  stock_ticker: string;
+  headquarters: string;
+  core_business?: string;
+  operational_scale: string;
+  geographic_footprint: string;
+  estimated_it_spend_tier: string;
+  kyc_credit_risk: KycRiskRating;
+  recommended_payment_terms: string;
+  npwp_nib_compliance_note: string;
+  capex_cycle: string;
+  installed_tech_stack: string[];
+  key_executives: string[];
+  regulatory_mandates: string[];
+  operational_challenges?: string[];
+}
+
+export interface SellerCompanyProfile {
+  company_name: string;
+  business_unit: string;
+  tagline: string;
+  core_offerings: string[];
+  key_differentiators: string[];
+  certifications_sla: string;
+  presenter_team: string;
+  updated_at?: string;
 }
 
 export interface SwotAnalysis {
@@ -144,7 +178,14 @@ export interface WhiteSpaceOpportunity {
   treatment: string;
   solution_name: string;
   matched_sku: string;
+  pricing_source?: "catalog" | "ai_estimate";
+  sizing_assumption?: string;
   billing_model: string;
+  unit_count: number;
+  unit_label: string;
+  unit_otc_idr: number;
+  unit_monthly_idr: number;
+  contract_months: number;
   deal_value_idr: number;
   deal_value_usd: number;
   phase: string;
@@ -232,6 +273,8 @@ export interface AgentRunState {
   status: RunStatus;
   execution_mode: ExecutionMode;
   llm_provider_used: string;
+  llm_warning?: string;
+  seller_company_name?: string;
   output_language: OutputLanguage;
   currency: CurrencyCode;
   readiness_score: number;
@@ -245,6 +288,7 @@ export interface AgentRunState {
     { id: string; badge: string; title: string; excerpt: string; url_or_file: string; category: string }
   >;
   company_profile?: CompanyProfile | null;
+  kyc_profile?: KycProfile | null;
   executive_summary: string;
   swot?: SwotAnalysis | null;
   mutual_action_plan?: ActionPlanMilestone[];
@@ -256,6 +300,8 @@ export interface AgentRunState {
   total_opportunity_usd: number;
   cost_of_inaction_idr: number;
   cost_of_inaction_usd: number;
+  cost_of_inaction_basis?: string;
+  memory_sources_used?: string[];
   red_team_critiques: RedTeamCritique[];
   battlecard: CompetitorBattlecard | null;
   pitch_slides: PitchSlide[];
@@ -276,7 +322,7 @@ export interface AgentRunState {
 
 export interface VaultSummary {
   user_id: string;
-  default_provider: "gemini" | "openai";
+  default_provider: "gemini" | "vertex" | "openai";
   embedding_mode: "local_free" | "byok_api";
   has_gemini_key: boolean;
   gemini_key_masked: string;
@@ -285,10 +331,27 @@ export interface VaultSummary {
   openai_key_masked: string;
   openai_base_url: string;
   openai_model: string;
+  has_vertex_key?: boolean;
+  vertex_service_account_email?: string;
+  vertex_project_id?: string;
+  vertex_location?: string;
+  vertex_model?: string;
   shared_suite_vault?: boolean;
 }
 
+export interface LearnedMemoryItem {
+  memory_id: string;
+  account_id: string;
+  company_name: string;
+  industry: string;
+  memory_type: string;
+  summary: string;
+  created_at: string;
+}
+
 export interface SuiteSyncData {
+  seller_profile?: SellerCompanyProfile;
+  profile_sync_status?: string;
   rate_card_source: string;
   rate_card_count: number;
   rate_card: Array<{
@@ -300,6 +363,7 @@ export interface SuiteSyncData {
     otc_idr: number;
     mrc_idr: number;
     margin_pct: number;
+    notes?: string;
   }>;
   kb_source: string;
   kb_count: number;
@@ -310,7 +374,11 @@ export interface SuiteSyncData {
     page_count: number;
     chunk_count: number;
     embedding_mode: string;
+    preview?: string;
   }>;
+  memory_sync_status?: string;
+  memories_count?: number;
+  memories?: LearnedMemoryItem[];
 }
 
 export interface ToastItem {

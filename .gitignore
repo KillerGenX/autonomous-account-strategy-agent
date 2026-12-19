@@ -13,6 +13,7 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/npm-debug.log*
+*.tsbuildinfo
 
 # Secrets & Environment
 .env

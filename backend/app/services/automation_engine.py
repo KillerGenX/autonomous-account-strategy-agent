@@ -161,13 +161,29 @@ class WatchlistAutomationEngine:
             return None
         return dict(r)
 
-    def list_rules(self, user_id: str) -> list[dict[str, Any]]:
+    def delete_rule(self, user_id: str, account_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM agent_watch_rules WHERE user_id = ? AND account_id = ?",
+                (user_id, account_id),
+            )
+
+    def list_rules(self, user_id: str, valid_account_ids: set[str] | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM agent_watch_rules WHERE user_id = ? ORDER BY interval_hours DESC",
                 (user_id,),
             ).fetchall()
-        return [dict(r) for r in rows]
+            rules = [dict(r) for r in rows]
+            if valid_account_ids is not None:
+                orphans = [r["account_id"] for r in rules if r["account_id"] not in valid_account_ids]
+                if orphans:
+                    conn.executemany(
+                        "DELETE FROM agent_watch_rules WHERE user_id = ? AND account_id = ?",
+                        [(user_id, aid) for aid in orphans],
+                    )
+                rules = [r for r in rules if r["account_id"] in valid_account_ids]
+        return rules
 
     def execute_account_automation(
         self,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Building2,
@@ -12,10 +12,10 @@ import {
   LogIn,
   LogOut,
   PanelLeft,
-  CheckCircle2,
+  Check,
   AlertCircle,
   Info,
-  Zap,
+  Sparkles,
 } from "lucide-react";
 import { getSupabaseClient } from "@/lib/supabase";
 import { api } from "@/lib/api";
@@ -43,7 +43,8 @@ type NavSection = "accounts" | "webhooks" | "suite" | "vault";
 type SidebarMode = "expanded" | "collapsed" | "hover";
 
 export default function AccountPilotApp() {
-  const [darkMode, setDarkMode] = useState(true);
+  // Light Mode default (clean executive dashboard ala Stripe / Ramp / Supabase)
+  const [darkMode, setDarkMode] = useState(false);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded");
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [sidebarMenuOpen, setSidebarMenuOpen] = useState(false);
@@ -52,6 +53,7 @@ export default function AccountPilotApp() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const lastUserIdRef = useRef<string | null>(null);
 
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [metrics, setMetrics] = useState<PortfolioMetrics>({
@@ -83,7 +85,7 @@ export default function AccountPilotApp() {
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, 4000);
   }, []);
 
   useEffect(() => {
@@ -97,16 +99,28 @@ export default function AccountPilotApp() {
     if (!sb) return;
     sb.auth.getSession().then(({ data }) => {
       if (data.session) {
+        lastUserIdRef.current = data.session.user.id;
         setAuthToken(data.session.access_token);
         setUserEmail(data.session.user.email || "authenticated");
       }
     });
     const {
       data: { subscription },
-    } = sb.auth.onAuthStateChange((_evt, session) => {
-      setAuthToken(session?.access_token || null);
-      setUserEmail(session?.user?.email || null);
-      setSelectedAccountId(null);
+    } = sb.auth.onAuthStateChange((event, session) => {
+      const nextUid = session?.user?.id || null;
+      const nextToken = session?.access_token || null;
+      const nextEmail = session?.user?.email || null;
+      const userChanged = nextUid !== lastUserIdRef.current;
+
+      lastUserIdRef.current = nextUid;
+      setAuthToken((prev) => (prev === nextToken ? prev : nextToken));
+      setUserEmail((prev) => (prev === nextEmail ? prev : nextEmail));
+
+      // Only exit active account workspace on true sign-out or switching to a different user,
+      // NEVER on Supabase window-focus / tab-switch SIGNED_IN or TOKEN_REFRESHED events for the same user!
+      if (event === "SIGNED_OUT" || userChanged) {
+        setSelectedAccountId(null);
+      }
     });
     return () => subscription.unsubscribe();
   }, []);
@@ -128,7 +142,7 @@ export default function AccountPilotApp() {
       setVault(vaultRes);
       setAutomation(autoRes);
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Failed to reach AccountPilot backend");
+      notify("error", err instanceof Error ? err.message : "Unable to reach backend");
     } finally {
       setLoadingAccounts(false);
     }
@@ -140,7 +154,7 @@ export default function AccountPilotApp() {
       const res = await api.suiteSync(authToken);
       setSuiteSyncData(res);
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Suite sync failed");
+      notify("error", err instanceof Error ? err.message : "Catalog sync failed");
     } finally {
       setSyncLoading(false);
     }
@@ -156,7 +170,7 @@ export default function AccountPilotApp() {
         setDetailAudits(res.audit_logs);
         setDetailWatchRule(res.watch_rule || null);
       } catch (err) {
-        notify("error", err instanceof Error ? err.message : "Failed to load account workspace");
+        notify("error", err instanceof Error ? err.message : "Could not load account");
         setSelectedAccountId(null);
       }
     },
@@ -182,40 +196,44 @@ export default function AccountPilotApp() {
     setAuthToken(null);
     setUserEmail(null);
     setSelectedAccountId(null);
-    notify("info", "Signed out — switched back to Public Demo Sandbox.");
+    notify("info", "Signed out. Switched to demo mode.");
   };
 
   const isSidebarWide = sidebarMode === "expanded" || (sidebarMode === "hover" && sidebarHovered);
 
-  const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
-    { id: "accounts", label: "Target Accounts", icon: Building2, badge: accounts.length },
-    { id: "webhooks", label: "Automation Center", icon: Radar, badge: automation?.active_schedules ?? webhooks.length },
-    { id: "suite", label: "Shared Suite Sync", icon: Layers, badge: suiteSyncData?.rate_card_count },
-    { id: "vault", label: "BYOK Vault", icon: KeyRound },
+  const navItems: Array<{
+    id: NavSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    badge?: number;
+  }> = [
+    { id: "accounts", label: "Accounts", icon: Building2, badge: accounts.length },
+    { id: "webhooks", label: "Automation", icon: Radar, badge: automation?.active_schedules ?? 0 },
+    { id: "suite", label: "My Company", icon: Layers, badge: suiteSyncData?.rate_card_count },
+    { id: "vault", label: "API Keys", icon: KeyRound },
   ];
+
+  const inWorkspace = activeNav === "accounts" && Boolean(selectedAccountId && detailAccount);
 
   return (
     <div className="flex min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Persistent Collapsible Supabase Left Sidebar */}
+      {/* Persistent Collapsible Sidebar */}
       <aside
         onMouseEnter={() => sidebarMode === "hover" && setSidebarHovered(true)}
         onMouseLeave={() => sidebarMode === "hover" && setSidebarHovered(false)}
-        className={`sticky top-0 z-30 flex h-screen shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] transition-all duration-200 ${
-          isSidebarWide ? "w-60" : "w-16"
+        className={`sticky top-0 z-30 flex h-screen shrink-0 flex-col justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] transition-[width] duration-200 ${
+          isSidebarWide ? "w-[224px]" : "w-[60px]"
         }`}
       >
         <div>
-          <div className="flex h-14 items-center gap-3 border-b border-[var(--border-subtle)] px-3.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-white shadow-sm">
-              <Zap className="h-5 w-5" />
+          <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border-hairline)] px-3.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#10B981] text-white shadow-xs">
+              <Sparkles className="h-4 w-4" strokeWidth={1.75} />
             </div>
             {isSidebarWide && (
-              <div className="min-w-0">
-                <div className="truncate text-sm font-bold tracking-tight">AccountPilot</div>
-                <div className="truncate text-[10px] font-medium uppercase tracking-wider text-emerald-500">
-                  v2.0 Auto-Pilot Suite
-                </div>
-              </div>
+              <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                AccountPilot
+              </span>
             )}
           </div>
 
@@ -231,20 +249,25 @@ export default function AccountPilotApp() {
                     if (item.id !== "accounts") setSelectedAccountId(null);
                   }}
                   title={!isSidebarWide ? item.label : undefined}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                  className={`flex h-9 w-full items-center justify-between rounded-lg px-2.5 text-[13px] font-medium transition-colors ${
                     active
-                      ? "bg-emerald-500/12 text-emerald-500"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent-strong)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className="h-4 w-4 shrink-0" />
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent-strong)]" : "text-[var(--text-muted)]"}`}
+                      strokeWidth={1.6}
+                    />
                     {isSidebarWide && <span className="truncate">{item.label}</span>}
                   </span>
                   {isSidebarWide && item.badge !== undefined && (
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        active ? "bg-emerald-500/20 text-emerald-500" : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                      className={`tabular-nums rounded-full px-2 py-0.5 font-mono text-[11px] ${
+                        active
+                          ? "bg-[var(--bg-surface)] text-[var(--accent-strong)]"
+                          : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                       }`}
                     >
                       {item.badge}
@@ -256,24 +279,24 @@ export default function AccountPilotApp() {
           </nav>
         </div>
 
-        <div className="relative border-t border-[var(--border-subtle)] p-2.5 pb-10">
+        <div className="relative border-t border-[var(--border-hairline)] p-2.5">
           <button
             onClick={() => setSidebarMenuOpen((v) => !v)}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
           >
-            <PanelLeft className="h-4 w-4 shrink-0" />
-            {isSidebarWide && <span>Sidebar control</span>}
+            <PanelLeft className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+            {isSidebarWide && <span>Sidebar</span>}
           </button>
 
           <AnimatePresence>
             {sidebarMenuOpen && (
               <motion.div
-                initial={{ opacity: 0, y: 6 }}
+                initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 6 }}
-                className="absolute bottom-20 left-2.5 z-40 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs"
+                exit={{ opacity: 0, y: 4 }}
+                transition={{ duration: 0.14 }}
+                className="absolute bottom-14 left-2.5 z-40 w-44 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
               >
-                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">Sidebar control</div>
                 {(
                   [
                     { id: "expanded", label: "Expanded" },
@@ -287,12 +310,16 @@ export default function AccountPilotApp() {
                       setSidebarMode(opt.id);
                       setSidebarMenuOpen(false);
                     }}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)] ${
-                      sidebarMode === opt.id ? "font-semibold text-emerald-500" : "text-[var(--text-secondary)]"
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-subtle)] ${
+                      sidebarMode === opt.id
+                        ? "font-medium text-[var(--accent-strong)]"
+                        : "text-[var(--text-secondary)]"
                     }`}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full ${sidebarMode === opt.id ? "bg-emerald-500" : "bg-transparent"}`} />
-                    {opt.label}
+                    <span>{opt.label}</span>
+                    {sidebarMode === opt.id && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                    )}
                   </button>
                 ))}
               </motion.div>
@@ -301,51 +328,69 @@ export default function AccountPilotApp() {
         </div>
       </aside>
 
-      {/* Main Content */}
+      {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-5 backdrop-blur-md">
-          <div className="flex items-center gap-2.5 text-xs">
-            <span className="font-semibold text-[var(--text-primary)]">
-              {userEmail ? userEmail.split("@")[0] : "Public Demo Sandbox"}
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wider ${
-                authToken ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"
-              }`}
+        {/* Clean 56px Top Header */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 px-6 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarMode((m) => (m === "collapsed" ? "expanded" : "collapsed"))}
+              title="Toggle sidebar"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
             >
-              {authToken ? "LIVE RLS" : "FREE DEMO"}
-            </span>
-            <span className="hidden sm:inline text-[var(--text-muted)]">
-              · Enterprise Account Plan + Consulting Deck + Scheduler
-            </span>
+              <PanelLeft className="h-4 w-4" strokeWidth={1.6} />
+            </button>
+            <div className="flex items-center gap-2 text-[13px]">
+              <span className="font-medium text-[var(--text-primary)]">
+                {userEmail ? userEmail.split("@")[0] : "Demo Workspace"}
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: authToken ? "var(--status-ok-bg)" : "var(--status-warn-bg)",
+                  color: authToken ? "var(--status-ok)" : "var(--status-warn)",
+                }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: authToken ? "var(--status-ok)" : "var(--status-warn)" }}
+                />
+                {authToken ? "Live" : "Demo"}
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               onClick={() => setDarkMode((d) => !d)}
-              className="rounded-xl border border-[var(--border-subtle)] p-2 text-[var(--text-secondary)] hover:border-emerald-500 hover:text-emerald-500"
+              title={darkMode ? "Light mode" : "Dark mode"}
+              aria-label="Toggle theme"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {darkMode ? <Sun className="h-4 w-4" strokeWidth={1.6} /> : <Moon className="h-4 w-4" strokeWidth={1.6} />}
             </button>
             {authToken ? (
               <button
                 onClick={handleSignOut}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium hover:border-rose-500 hover:text-rose-500"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               >
-                <LogOut className="h-3.5 w-3.5" /> Sign Out
+                <LogOut className="h-3.5 w-3.5" strokeWidth={1.6} />
+                Sign out
               </button>
             ) : (
               <button
                 onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#10B981] px-4 text-[13px] font-medium text-white shadow-xs transition-colors hover:bg-[#059669]"
               >
-                <LogIn className="h-3.5 w-3.5" /> Sign In (Live RLS)
+                <LogIn className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Sign in
               </button>
             )}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-6">
+        <main className={inWorkspace ? "min-w-0 flex-1" : "mx-auto w-full max-w-[1320px] flex-1 px-6 py-7"}>
           {activeNav === "accounts" && !selectedAccountId && (
             <AccountsHubView
               accounts={accounts}
@@ -353,21 +398,34 @@ export default function AccountPilotApp() {
               automation={automation}
               loading={loadingAccounts}
               isDemo={!authToken}
-              hasByokKey={Boolean(vault?.has_gemini_key || vault?.has_openai_key)}
+              hasByokKey={Boolean(vault?.has_gemini_key || vault?.has_vertex_key || vault?.has_openai_key)}
+              activeModelLabel={
+                vault?.default_provider === "vertex"
+                  ? `vertex · ${vault.vertex_model || "gemini-2.5-flash"}`
+                  : vault?.default_provider === "openai"
+                    ? vault.openai_model || "openai"
+                    : vault?.gemini_model || "gemini"
+              }
+              onOpenVault={() => setActiveNav("vault")}
               onSelectAccount={(id) => setSelectedAccountId(id)}
-              onAutopilotLaunch={async (payload) => {
-                const res = await api.autopilotLaunch(payload, authToken);
-                await loadPortfolio();
-                setSelectedAccountId(res.account.account_id);
-                notify(
-                  "success",
-                  `Auto-Pilot selesai! AI mendeteksi ${res.profile.inferred_industry}, menarik ${res.signals_added} sinyal OSINT, & menyusun Account Plan PDF + 7-Slide Pitch Deck!`,
-                );
+              onAutopilotLaunch={async (payload, onStreamEvent) => {
+                try {
+                  const res =
+                    payload.files && payload.files.length > 0
+                      ? await api.autopilotLaunch(payload, authToken)
+                      : await api.autopilotLaunchStream(payload, authToken, (evt) => onStreamEvent?.(evt));
+                  await Promise.all([loadPortfolio(), loadSuiteSync()]);
+                  setSelectedAccountId(res.account.account_id);
+                  notify("success", `${res.account.company_name} analyzed (${res.run.llm_provider_used}).`);
+                } catch (err) {
+                  notify("error", err instanceof Error ? err.message : "Analysis failed");
+                  throw err;
+                }
               }}
               onDeleteAccount={async (aid) => {
                 await api.deleteAccount(aid, authToken);
                 await loadPortfolio();
-                notify("info", "Target account removed.");
+                notify("info", "Account removed.");
               }}
               onTriggerAutomation={async (aid) => {
                 const res = await api.triggerAutomationNow(aid, authToken);
@@ -377,7 +435,7 @@ export default function AccountPilotApp() {
             />
           )}
 
-          {activeNav === "accounts" && selectedAccountId && detailAccount && (
+          {inWorkspace && detailAccount && (
             <AccountWorkspaceView
               account={detailAccount}
               signals={detailSignals}
@@ -385,13 +443,26 @@ export default function AccountPilotApp() {
               auditLogs={detailAudits}
               watchRule={detailWatchRule}
               webhooks={webhooks}
+              catalogSkus={suiteSyncData?.rate_card || []}
               token={authToken}
+              isDemo={!authToken}
+              hasByokKey={Boolean(vault?.has_gemini_key || vault?.has_vertex_key || vault?.has_openai_key)}
+              activeModelLabel={
+                vault?.default_provider === "vertex"
+                  ? `vertex · ${vault.vertex_model || "gemini-2.5-flash"}`
+                  : vault?.default_provider === "openai"
+                    ? vault.openai_model || "openai"
+                    : vault?.gemini_model || "gemini"
+              }
+              onOpenVault={() => setActiveNav("vault")}
               onBack={() => {
                 setSelectedAccountId(null);
                 loadPortfolio();
               }}
               onRefresh={async () => {
-                await Promise.all([loadAccountDetail(selectedAccountId), loadPortfolio()]);
+                if (selectedAccountId) {
+                  await Promise.all([loadAccountDetail(selectedAccountId), loadPortfolio(), loadSuiteSync()]);
+                }
               }}
               notify={notify}
             />
@@ -416,7 +487,7 @@ export default function AccountPilotApp() {
               onUpdateSchedule={async (aid, hours) => {
                 await api.setWatchSchedule(aid, { interval_hours: hours, auto_webhook_on_delta: true }, authToken);
                 await loadPortfolio();
-                notify("success", hours > 0 ? `Auto-Watchlist set to every ${hours}h.` : "Auto-Watchlist paused.");
+                notify("success", hours > 0 ? `Schedule set to every ${hours}h.` : "Monitoring paused.");
               }}
               onTriggerAutomation={async (aid) => {
                 const res = await api.triggerAutomationNow(aid, authToken);
@@ -431,7 +502,16 @@ export default function AccountPilotApp() {
           )}
 
           {activeNav === "suite" && (
-            <SharedSuiteSyncView syncData={suiteSyncData} loading={syncLoading} onRefresh={loadSuiteSync} />
+            <SharedSuiteSyncView
+              syncData={suiteSyncData}
+              loading={syncLoading}
+              token={authToken}
+              isDemo={!authToken}
+              hasByokKey={Boolean(vault?.has_gemini_key || vault?.has_vertex_key || vault?.has_openai_key)}
+              onOpenVault={() => setActiveNav("vault")}
+              onRefresh={loadSuiteSync}
+              notify={notify}
+            />
           )}
 
           {activeNav === "vault" && (
@@ -439,16 +519,21 @@ export default function AccountPilotApp() {
               vault={vault}
               isAuthenticated={Boolean(authToken)}
               onOpenAuth={() => setAuthModalOpen(true)}
+              onScanModels={async (payload) => {
+                const res = await api.scanVaultModels(payload, authToken);
+                notify("success", `Found ${res.count} available ${payload.provider} models.`);
+                return res;
+              }}
               onSave={async (payload) => {
                 const updated = await api.saveVault(payload, authToken);
                 setVault(updated);
-                notify("success", "BYOK API keys encrypted & synced to Shared Supabase Vault.");
+                notify("success", "API key & selected model encrypted and saved.");
               }}
               onClear={async () => {
                 await api.clearVault(authToken);
                 const fresh = await api.getVault(authToken);
                 setVault(fresh);
-                notify("info", "BYOK credentials wiped.");
+                notify("info", "API keys cleared.");
               }}
             />
           )}
@@ -458,29 +543,30 @@ export default function AccountPilotApp() {
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={(email) => notify("success", `Signed in as ${email} — Live RLS & Shared Suite Sync active!`)}
+        onSuccess={(email) => notify("success", `Signed in as ${email}.`)}
         notify={notify}
       />
 
-      <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
+      <div className="fixed bottom-5 right-5 z-50 flex max-w-sm flex-col gap-2">
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div
               key={t.id}
-              initial={{ opacity: 0, y: 16, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.96 }}
-              className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
-                t.type === "success"
-                  ? "border-emerald-500/40 bg-[var(--bg-surface)] text-emerald-500"
-                  : t.type === "error"
-                    ? "border-rose-500/40 bg-[var(--bg-surface)] text-rose-500"
-                    : "border-blue-500/40 bg-[var(--bg-surface)] text-blue-400"
-              }`}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.15 }}
+              className="surface-card flex items-start gap-2.5 px-4 py-3 text-[13px] shadow-lg"
             >
-              {t.type === "success" && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />}
-              {t.type === "error" && <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
-              {t.type === "info" && <Info className="mt-0.5 h-4 w-4 shrink-0" />}
+              {t.type === "success" && (
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-ok)]" strokeWidth={2} />
+              )}
+              {t.type === "error" && (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" strokeWidth={2} />
+              )}
+              {t.type === "info" && (
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--chart-blue)]" strokeWidth={1.75} />
+              )}
               <span className="text-[var(--text-primary)]">{t.message}</span>
             </motion.div>
           ))}

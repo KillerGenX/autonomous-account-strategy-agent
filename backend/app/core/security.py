@@ -211,15 +211,40 @@ class CredentialVault:
         self,
         user_id: str,
         access_token: str = "",
-        default_provider: Literal["gemini", "openai"] = "gemini",
+        default_provider: Literal["gemini", "vertex", "openai"] = "gemini",
         embedding_mode: Literal["local_free", "byok_api"] = "local_free",
         gemini_api_key: str | None = None,
         openai_api_key: str | None = None,
         openai_base_url: str | None = None,
         gemini_model: str | None = None,
         openai_model: str | None = None,
+        vertex_service_account_json: str | None = None,
+        vertex_project_id: str | None = None,
+        vertex_location: str | None = None,
+        vertex_model: str | None = None,
     ) -> dict[str, str | bool]:
         existing = self.get_decrypted_credentials(user_id, access_token=access_token)
+
+        sa_json_clean = existing.get("vertex_service_account_json", "")
+        inferred_project = existing.get("vertex_project_id", "")
+        if vertex_service_account_json is not None and vertex_service_account_json.strip():
+            raw_sa = vertex_service_account_json.strip()
+            try:
+                sa_obj = json.loads(raw_sa)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Invalid Google Cloud Service Account JSON format.") from exc
+            if not isinstance(sa_obj, dict) or not sa_obj.get("client_email") or "PRIVATE KEY" not in str(sa_obj.get("private_key", "")):
+                raise ValueError("Service Account JSON must contain valid `client_email` and `private_key` fields.")
+            sa_json_clean = raw_sa
+            if sa_obj.get("project_id"):
+                inferred_project = str(sa_obj["project_id"]).strip()
+
+        eff_project = (
+            vertex_project_id.strip()
+            if vertex_project_id is not None and vertex_project_id.strip()
+            else inferred_project
+        )
+
         payload = {
             "gemini_api_key": gemini_api_key.strip() if gemini_api_key is not None else existing.get("gemini_api_key", ""),
             "openai_api_key": openai_api_key.strip() if openai_api_key is not None else existing.get("openai_api_key", ""),
@@ -230,6 +255,18 @@ class CredentialVault:
             ),
             "gemini_model": gemini_model.strip() if gemini_model is not None else existing.get("gemini_model", "gemini-2.5-flash"),
             "openai_model": openai_model.strip() if openai_model is not None else existing.get("openai_model", "gpt-4o-mini"),
+            "vertex_service_account_json": sa_json_clean,
+            "vertex_project_id": eff_project,
+            "vertex_location": (
+                vertex_location.strip()
+                if vertex_location is not None and vertex_location.strip()
+                else existing.get("vertex_location", "global")
+            ),
+            "vertex_model": (
+                vertex_model.strip()
+                if vertex_model is not None and vertex_model.strip()
+                else existing.get("vertex_model", "gemini-2.5-flash")
+            ),
         }
         token = self.fernet.encrypt(json.dumps(payload).encode("utf-8")).decode("utf-8")
         now = datetime.now(timezone.utc).isoformat()
@@ -256,6 +293,10 @@ class CredentialVault:
         if access_token:
             cloud = self._pull_from_supabase(user_id, access_token)
             if cloud:
+                cloud.setdefault("vertex_service_account_json", "")
+                cloud.setdefault("vertex_project_id", "")
+                cloud.setdefault("vertex_location", "global")
+                cloud.setdefault("vertex_model", "gemini-2.5-flash")
                 return cloud
         with self._connect() as conn:
             row = conn.execute(
@@ -271,14 +312,29 @@ class CredentialVault:
                 "openai_base_url": "https://api.openai.com/v1",
                 "gemini_model": "gemini-2.5-flash",
                 "openai_model": "gpt-4o-mini",
+                "vertex_service_account_json": "",
+                "vertex_project_id": "",
+                "vertex_location": "global",
+                "vertex_model": "gemini-2.5-flash",
             }
         decrypted = json.loads(self.fernet.decrypt(row["encrypted_blob"].encode("utf-8")).decode("utf-8"))
         decrypted["default_provider"] = row["default_provider"]
         decrypted["embedding_mode"] = row["embedding_mode"]
+        decrypted.setdefault("vertex_service_account_json", "")
+        decrypted.setdefault("vertex_project_id", "")
+        decrypted.setdefault("vertex_location", "global")
+        decrypted.setdefault("vertex_model", "gemini-2.5-flash")
         return decrypted
 
     def get_masked_summary(self, user_id: str, access_token: str = "") -> dict[str, str | bool]:
         creds = self.get_decrypted_credentials(user_id, access_token=access_token)
+        sa_email = ""
+        raw_sa = creds.get("vertex_service_account_json", "")
+        if raw_sa:
+            try:
+                sa_email = str(json.loads(raw_sa).get("client_email") or "")
+            except Exception:
+                sa_email = "service-account-configured"
         return {
             "user_id": user_id,
             "default_provider": creds["default_provider"],
@@ -290,6 +346,11 @@ class CredentialVault:
             "openai_key_masked": mask_secret(creds["openai_api_key"]),
             "openai_base_url": creds["openai_base_url"],
             "openai_model": creds["openai_model"],
+            "has_vertex_key": bool(raw_sa),
+            "vertex_service_account_email": sa_email,
+            "vertex_project_id": creds.get("vertex_project_id", ""),
+            "vertex_location": creds.get("vertex_location", "global"),
+            "vertex_model": creds.get("vertex_model", "gemini-2.5-flash"),
             "shared_suite_vault": bool(access_token and self.settings.supabase_configured),
         }
 

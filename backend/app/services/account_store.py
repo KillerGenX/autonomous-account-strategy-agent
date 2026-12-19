@@ -380,13 +380,24 @@ class AccountStore:
         ).fetchone()
         run_row = conn.execute(
             """
-            SELECT version, status, readiness_score, total_opportunity_idr
+            SELECT version, status, readiness_score, total_opportunity_idr, payload_json
             FROM agent_runs
             WHERE account_id = ?
             ORDER BY version DESC LIMIT 1
             """,
             (aid,),
         ).fetchone()
+        latest_kyc_risk: str | None = None
+        latest_footprint: str | None = None
+        if run_row and run_row["payload_json"]:
+            try:
+                p = json.loads(run_row["payload_json"])
+                kyc = p.get("kyc_profile") or {}
+                if isinstance(kyc, dict):
+                    latest_kyc_risk = kyc.get("kyc_credit_risk")
+                    latest_footprint = kyc.get("operational_scale")
+            except Exception:
+                pass
         return AccountRecord(
             account_id=aid,
             user_id=row["user_id"],
@@ -405,6 +416,8 @@ class AccountStore:
             latest_readiness_score=int(run_row["readiness_score"]) if run_row else None,
             latest_opportunity_idr=float(run_row["total_opportunity_idr"]) if run_row else 0.0,
             latest_run_version=int(run_row["version"]) if run_row else 0,
+            latest_kyc_risk=latest_kyc_risk,
+            latest_footprint=latest_footprint,
             last_scanned_at=row["last_scanned_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
