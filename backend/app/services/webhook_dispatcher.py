@@ -74,6 +74,44 @@ def build_channel_payload(
             ],
         }
 
+    if webhook.channel == "discord":
+        return {
+            "content": f"**[AccountPilot]** Strategic Account Plan Approved: **{account.company_name}** ({deal_val})",
+            "embeds": [
+                {
+                    "title": f"{account.company_name} — {account.industry}",
+                    "description": run.executive_summary[:360],
+                    "color": 1096065,
+                    "fields": [
+                        {"name": "3-Yr Opportunity", "value": deal_val, "inline": True},
+                        {"name": "MEDDPICC / Readiness", "value": f"{meddpicc_score} / {run.readiness_score}", "inline": True},
+                        {"name": "Top Solutions", "value": "\n".join(f"• {t}" for t in top_opps), "inline": False},
+                    ],
+                }
+            ],
+        }
+
+    if webhook.channel == "n8n":
+        return {
+            "workflow_trigger": "accountpilot.strategy_approved",
+            "account": {
+                "id": account.account_id,
+                "company_name": account.company_name,
+                "industry": account.industry,
+                "objective": account.objective,
+                "incumbent": account.incumbent_competitor,
+            },
+            "commercial": {
+                "currency": run.currency,
+                "total_opportunity_idr": run.total_opportunity_idr,
+                "cost_of_inaction_idr": run.cost_of_inaction_idr,
+                "payback_months": run.payback_months,
+                "readiness_score": run.readiness_score,
+            },
+            "solutions": top_opps,
+            "outbound_email_subject": run.outbound_sequence.executive_email_subject if run.outbound_sequence else "",
+        }
+
     if webhook.channel == "crm":
         return {
             "event": "enterprise_account.strategy_approved",

@@ -23,13 +23,13 @@ import type {
   AccountRecord,
   AgentRunState,
   AuditLogEntry,
-  CurrencyCode,
-  OutputLanguage,
+  AutomationStatus,
   PortfolioMetrics,
   SignalItem,
   SuiteSyncData,
   ToastItem,
   VaultSummary,
+  WatchRule,
   WebhookConfig,
 } from "@/lib/types";
 import AuthModal from "@/components/AuthModal";
@@ -43,19 +43,16 @@ type NavSection = "accounts" | "webhooks" | "suite" | "vault";
 type SidebarMode = "expanded" | "collapsed" | "hover";
 
 export default function AccountPilotApp() {
-  // Theme & Sidebar Shell
   const [darkMode, setDarkMode] = useState(true);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded");
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [sidebarMenuOpen, setSidebarMenuOpen] = useState(false);
   const [activeNav, setActiveNav] = useState<NavSection>("accounts");
 
-  // Auth State
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Portfolio & Detail Data
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [metrics, setMetrics] = useState<PortfolioMetrics>({
     total_accounts: 0,
@@ -64,6 +61,7 @@ export default function AccountPilotApp() {
     total_signals: 0,
     total_deltas: 0,
   });
+  const [automation, setAutomation] = useState<AutomationStatus | null>(null);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
 
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
@@ -71,6 +69,7 @@ export default function AccountPilotApp() {
   const [detailSignals, setDetailSignals] = useState<SignalItem[]>([]);
   const [detailRuns, setDetailRuns] = useState<AgentRunState[]>([]);
   const [detailAudits, setDetailAudits] = useState<AuditLogEntry[]>([]);
+  const [detailWatchRule, setDetailWatchRule] = useState<WatchRule | null>(null);
 
   const [webhooks, setWebhooks] = useState<WebhookConfig[]>([]);
   const [globalAudits, setGlobalAudits] = useState<AuditLogEntry[]>([]);
@@ -78,24 +77,21 @@ export default function AccountPilotApp() {
   const [syncLoading, setSyncLoading] = useState(false);
   const [vault, setVault] = useState<VaultSummary | null>(null);
 
-  // Global Animated Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const notify = useCallback((type: ToastItem["type"], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 4500);
   }, []);
 
-  // Theme Toggle
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) root.classList.add("dark");
     else root.classList.remove("dark");
   }, [darkMode]);
 
-  // Supabase Session Listener
   useEffect(() => {
     const sb = getSupabaseClient();
     if (!sb) return;
@@ -118,17 +114,19 @@ export default function AccountPilotApp() {
   const loadPortfolio = useCallback(async () => {
     setLoadingAccounts(true);
     try {
-      const [accRes, whRes, audRes, vaultRes] = await Promise.all([
+      const [accRes, whRes, audRes, vaultRes, autoRes] = await Promise.all([
         api.listAccounts(authToken),
         api.listWebhooks(authToken),
         api.listAuditLogs(undefined, authToken),
         api.getVault(authToken),
+        api.automationStatus(authToken),
       ]);
       setAccounts(accRes.accounts);
       setMetrics(accRes.metrics);
       setWebhooks(whRes.webhooks);
       setGlobalAudits(audRes.audit_logs);
       setVault(vaultRes);
+      setAutomation(autoRes);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to reach AccountPilot backend");
     } finally {
@@ -156,6 +154,7 @@ export default function AccountPilotApp() {
         setDetailSignals(res.signals);
         setDetailRuns(res.runs);
         setDetailAudits(res.audit_logs);
+        setDetailWatchRule(res.watch_rule || null);
       } catch (err) {
         notify("error", err instanceof Error ? err.message : "Failed to load account workspace");
         setSelectedAccountId(null);
@@ -190,7 +189,7 @@ export default function AccountPilotApp() {
 
   const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: "accounts", label: "Target Accounts", icon: Building2, badge: accounts.length },
-    { id: "webhooks", label: "Watchlist & Webhooks", icon: Radar, badge: webhooks.length },
+    { id: "webhooks", label: "Automation Center", icon: Radar, badge: automation?.active_schedules ?? webhooks.length },
     { id: "suite", label: "Shared Suite Sync", icon: Layers, badge: suiteSyncData?.rate_card_count },
     { id: "vault", label: "BYOK Vault", icon: KeyRound },
   ];
@@ -206,7 +205,6 @@ export default function AccountPilotApp() {
         }`}
       >
         <div>
-          {/* Brand Logo */}
           <div className="flex h-14 items-center gap-3 border-b border-[var(--border-subtle)] px-3.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-white shadow-sm">
               <Zap className="h-5 w-5" />
@@ -215,13 +213,12 @@ export default function AccountPilotApp() {
               <div className="min-w-0">
                 <div className="truncate text-sm font-bold tracking-tight">AccountPilot</div>
                 <div className="truncate text-[10px] font-medium uppercase tracking-wider text-emerald-500">
-                  Autonomous Suite #2
+                  v2.0 Auto-Pilot Suite
                 </div>
               </div>
             )}
           </div>
 
-          {/* Navigation Items */}
           <nav className="space-y-1 p-2.5">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -259,8 +256,7 @@ export default function AccountPilotApp() {
           </nav>
         </div>
 
-        {/* Bottom Sidebar Control (Supabase Style: Expanded / Collapsed / Expand on hover) */}
-        <div className="relative border-t border-[var(--border-subtle)] p-2.5">
+        <div className="relative border-t border-[var(--border-subtle)] p-2.5 pb-10">
           <button
             onClick={() => setSidebarMenuOpen((v) => !v)}
             className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -275,11 +271,9 @@ export default function AccountPilotApp() {
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 6 }}
-                className="absolute bottom-14 left-2.5 z-40 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs"
+                className="absolute bottom-20 left-2.5 z-40 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs"
               >
-                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
-                  Sidebar control
-                </div>
+                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">Sidebar control</div>
                 {(
                   [
                     { id: "expanded", label: "Expanded" },
@@ -297,11 +291,7 @@ export default function AccountPilotApp() {
                       sidebarMode === opt.id ? "font-semibold text-emerald-500" : "text-[var(--text-secondary)]"
                     }`}
                   >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        sidebarMode === opt.id ? "bg-emerald-500" : "bg-transparent"
-                      }`}
-                    />
+                    <span className={`h-1.5 w-1.5 rounded-full ${sidebarMode === opt.id ? "bg-emerald-500" : "bg-transparent"}`} />
                     {opt.label}
                   </button>
                 ))}
@@ -311,9 +301,8 @@ export default function AccountPilotApp() {
         </div>
       </aside>
 
-      {/* Main Content Area (Only center canvas changes!) */}
+      {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-5 backdrop-blur-md">
           <div className="flex items-center gap-2.5 text-xs">
             <span className="font-semibold text-[var(--text-primary)]">
@@ -321,25 +310,23 @@ export default function AccountPilotApp() {
             </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wider ${
-                authToken
-                  ? "bg-emerald-500/15 text-emerald-500"
-                  : "bg-amber-500/15 text-amber-500"
+                authToken ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"
               }`}
             >
               {authToken ? "LIVE RLS" : "FREE DEMO"}
             </span>
-            <span className="hidden sm:inline text-[var(--text-muted)]">· LangGraph Multi-Agent Orchestrator</span>
+            <span className="hidden sm:inline text-[var(--text-muted)]">
+              · Enterprise Account Plan + Consulting Deck + Scheduler
+            </span>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               onClick={() => setDarkMode((d) => !d)}
               className="rounded-xl border border-[var(--border-subtle)] p-2 text-[var(--text-secondary)] hover:border-emerald-500 hover:text-emerald-500"
-              title="Toggle Light / Dark Mode"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-
             {authToken ? (
               <button
                 onClick={handleSignOut}
@@ -358,39 +345,34 @@ export default function AccountPilotApp() {
           </div>
         </header>
 
-        {/* Center Canvas */}
         <main className="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-6">
           {activeNav === "accounts" && !selectedAccountId && (
             <AccountsHubView
               accounts={accounts}
               metrics={metrics}
+              automation={automation}
               loading={loadingAccounts}
               isDemo={!authToken}
+              hasByokKey={Boolean(vault?.has_gemini_key || vault?.has_openai_key)}
               onSelectAccount={(id) => setSelectedAccountId(id)}
-              onCreateAccount={async (payload: {
-                company_name: string;
-                industry: string;
-                website_url: string;
-                objective: string;
-                incumbent_competitor: string;
-                output_language: OutputLanguage;
-                currency: CurrencyCode;
-                notes: string;
-              }) => {
-                const res = await api.createAccount(payload, authToken);
+              onAutopilotLaunch={async (payload) => {
+                const res = await api.autopilotLaunch(payload, authToken);
                 await loadPortfolio();
                 setSelectedAccountId(res.account.account_id);
-                notify("success", `Target account "${res.account.company_name}" created!`);
+                notify(
+                  "success",
+                  `Auto-Pilot selesai! AI mendeteksi ${res.profile.inferred_industry}, menarik ${res.signals_added} sinyal OSINT, & menyusun Account Plan PDF + 7-Slide Pitch Deck!`,
+                );
               }}
               onDeleteAccount={async (aid) => {
                 await api.deleteAccount(aid, authToken);
                 await loadPortfolio();
                 notify("info", "Target account removed.");
               }}
-              onScanAccount={async (aid) => {
-                const res = await api.watchlistScan(aid, authToken);
+              onTriggerAutomation={async (aid) => {
+                const res = await api.triggerAutomationNow(aid, authToken);
                 await loadPortfolio();
-                notify(res.new_signals_found > 0 ? "success" : "info", res.summary);
+                notify("success", res.summary);
               }}
             />
           )}
@@ -401,6 +383,7 @@ export default function AccountPilotApp() {
               signals={detailSignals}
               runs={detailRuns}
               auditLogs={detailAudits}
+              watchRule={detailWatchRule}
               webhooks={webhooks}
               token={authToken}
               onBack={() => {
@@ -417,22 +400,28 @@ export default function AccountPilotApp() {
           {activeNav === "webhooks" && (
             <WatchlistWebhooksView
               accounts={accounts}
+              automation={automation}
               webhooks={webhooks}
               auditLogs={globalAudits}
               onCreateWebhook={async (payload) => {
                 await api.createWebhook(payload, authToken);
                 await loadPortfolio();
-                notify("success", `Webhook "${payload.name}" registered.`);
+                notify("success", `Webhook "${payload.name}" connected.`);
               }}
               onDeleteWebhook={async (wid) => {
                 await api.deleteWebhook(wid, authToken);
                 await loadPortfolio();
                 notify("info", "Webhook removed.");
               }}
-              onScanAccount={async (aid) => {
-                const res = await api.watchlistScan(aid, authToken);
+              onUpdateSchedule={async (aid, hours) => {
+                await api.setWatchSchedule(aid, { interval_hours: hours, auto_webhook_on_delta: true }, authToken);
                 await loadPortfolio();
-                notify(res.new_signals_found > 0 ? "success" : "info", res.summary);
+                notify("success", hours > 0 ? `Auto-Watchlist set to every ${hours}h.` : "Auto-Watchlist paused.");
+              }}
+              onTriggerAutomation={async (aid) => {
+                const res = await api.triggerAutomationNow(aid, authToken);
+                await loadPortfolio();
+                notify("success", res.summary);
               }}
               onSelectAccount={(aid) => {
                 setActiveNav("accounts");
@@ -442,11 +431,7 @@ export default function AccountPilotApp() {
           )}
 
           {activeNav === "suite" && (
-            <SharedSuiteSyncView
-              syncData={suiteSyncData}
-              loading={syncLoading}
-              onRefresh={loadSuiteSync}
-            />
+            <SharedSuiteSyncView syncData={suiteSyncData} loading={syncLoading} onRefresh={loadSuiteSync} />
           )}
 
           {activeNav === "vault" && (
@@ -457,30 +442,26 @@ export default function AccountPilotApp() {
               onSave={async (payload) => {
                 const updated = await api.saveVault(payload, authToken);
                 setVault(updated);
-                notify("success", "BYOK API credentials encrypted & synced to Shared Supabase Vault.");
+                notify("success", "BYOK API keys encrypted & synced to Shared Supabase Vault.");
               }}
               onClear={async () => {
                 await api.clearVault(authToken);
                 const fresh = await api.getVault(authToken);
                 setVault(fresh);
-                notify("info", "Encrypted BYOK credentials wiped.");
+                notify("info", "BYOK credentials wiped.");
               }}
             />
           )}
         </main>
       </div>
 
-      {/* Supabase Auth Modal */}
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={(email) => {
-          notify("success", `Signed in as ${email} — Live RLS & Shared Suite Sync active!`);
-        }}
+        onSuccess={(email) => notify("success", `Signed in as ${email} — Live RLS & Shared Suite Sync active!`)}
         notify={notify}
       />
 
-      {/* Global Animated Toast Notifications */}
       <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
         <AnimatePresence>
           {toasts.map((t) => (

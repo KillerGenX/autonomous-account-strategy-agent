@@ -1,6 +1,7 @@
 export type OutputLanguage = "id" | "en";
 export type CurrencyCode = "IDR" | "USD";
 export type ExecutionMode = "free_python" | "live_byok";
+export type WebhookChannel = "slack" | "teams" | "discord" | "n8n" | "crm" | "custom";
 export type RunStatus =
   | "IDLE"
   | "RUNNING"
@@ -31,6 +32,51 @@ export interface AccountRecord {
   last_scanned_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CompanyProfile {
+  company_name: string;
+  inferred_industry: string;
+  business_model: string;
+  strategic_priorities: string[];
+  regulatory_context: string[];
+  likely_incumbent: string;
+  recommended_wedge: string;
+  search_queries: string[];
+}
+
+export interface SwotAnalysis {
+  strengths: string[];
+  weaknesses: string[];
+  opportunities: string[];
+  threats: string[];
+}
+
+export interface ActionPlanMilestone {
+  phase: "Days 1-30" | "Days 31-60" | "Days 61-90";
+  milestone: string;
+  owner: string;
+  deliverable: string;
+  success_kpi: string;
+}
+
+export interface WatchRule {
+  account_id: string;
+  user_id: string;
+  interval_hours: number;
+  auto_webhook_on_delta: number;
+  auto_refresh_strategy: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_result_summary: string;
+  runs_executed: number;
+}
+
+export interface AutomationStatus {
+  engine_running: boolean;
+  active_schedules: number;
+  total_autonomous_runs: number;
+  rules: WatchRule[];
 }
 
 export interface PortfolioMetrics {
@@ -148,7 +194,7 @@ export interface WebhookConfig {
   webhook_id: string;
   user_id: string;
   name: string;
-  channel: "slack" | "teams" | "crm" | "custom";
+  channel: WebhookChannel;
   target_url: string;
   simulate_delivery: boolean;
   enabled: boolean;
@@ -198,7 +244,11 @@ export interface AgentRunState {
     string,
     { id: string; badge: string; title: string; excerpt: string; url_or_file: string; category: string }
   >;
+  company_profile?: CompanyProfile | null;
   executive_summary: string;
+  swot?: SwotAnalysis | null;
+  mutual_action_plan?: ActionPlanMilestone[];
+  payback_months?: number;
   meddpicc: MeddpiccScore | null;
   buying_committee: StakeholderPersona[];
   whitespace_opportunities: WhiteSpaceOpportunity[];

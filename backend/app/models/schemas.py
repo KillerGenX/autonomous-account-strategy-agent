@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas for AccountPilot Autonomous Account Strategy Agent."""
+"""Strict Pydantic v2 schemas for AccountPilot v2.0 — Autonomous Enterprise Account Strategy Agent."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 OutputLanguage = Literal["id", "en"]
 CurrencyCode = Literal["IDR", "USD"]
 ExecutionMode = Literal["free_python", "live_byok"]
+WebhookChannel = Literal["slack", "teams", "discord", "n8n", "crm", "custom"]
 SignalSourceType = Literal[
     "web_search",
     "news_rss",
@@ -45,12 +46,24 @@ TreatmentType = Literal[
 ]
 
 
+class AutopilotLaunchRequest(BaseModel):
+    """Zero-friction 1-box launchpad: user enters just a company name (plus optional hint)."""
+
+    target_prompt: str = Field(..., min_length=2, max_length=260)
+    notes: str = Field(default="", max_length=6000)
+    website_url: str = Field(default="", max_length=300)
+    execution_mode: ExecutionMode = "free_python"
+    output_language: OutputLanguage = "id"
+    currency: CurrencyCode = "IDR"
+    watch_interval_hours: int = Field(default=24, ge=0, le=168)
+
+
 class AccountCreateRequest(BaseModel):
     company_name: str = Field(..., min_length=2, max_length=160)
-    industry: str = Field(default="Banking & Financial Services", max_length=100)
+    industry: str = Field(default="Auto-Detect by AI", max_length=100)
     website_url: str = Field(default="", max_length=300)
-    objective: str = Field(default="Account Expansion & Modernization", max_length=240)
-    incumbent_competitor: str = Field(default="Hyperscaler Direct & Legacy Telco", max_length=160)
+    objective: str = Field(default="", max_length=240)
+    incumbent_competitor: str = Field(default="", max_length=160)
     output_language: OutputLanguage = "id"
     currency: CurrencyCode = "IDR"
     watchlist_enabled: bool = True
@@ -67,6 +80,38 @@ class AccountUpdateRequest(BaseModel):
     currency: CurrencyCode | None = None
     watchlist_enabled: bool | None = None
     notes: str | None = Field(default=None, max_length=4000)
+
+
+class WatchScheduleRequest(BaseModel):
+    interval_hours: int = Field(default=24, ge=0, le=168)
+    auto_webhook_on_delta: bool = True
+    auto_refresh_strategy: bool = False
+
+
+class CompanyProfile(BaseModel):
+    company_name: str
+    inferred_industry: str
+    business_model: str
+    strategic_priorities: list[str] = Field(default_factory=list)
+    regulatory_context: list[str] = Field(default_factory=list)
+    likely_incumbent: str
+    recommended_wedge: str
+    search_queries: list[str] = Field(default_factory=list)
+
+
+class SwotAnalysis(BaseModel):
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    opportunities: list[str] = Field(default_factory=list)
+    threats: list[str] = Field(default_factory=list)
+
+
+class ActionPlanMilestone(BaseModel):
+    phase: Literal["Days 1-30", "Days 31-60", "Days 61-90"]
+    milestone: str
+    owner: str
+    deliverable: str
+    success_kpi: str
 
 
 class SignalItem(BaseModel):
@@ -107,7 +152,7 @@ class AgentRunRequest(BaseModel):
     incumbent_competitor: str | None = None
     focus_objective: str | None = None
     field_intel_override: str = ""
-    auto_osint: bool = False
+    auto_osint: bool = True
 
 
 class HitlDecisionRequest(BaseModel):
@@ -148,7 +193,13 @@ class MeddpiccScore(BaseModel):
 class StakeholderPersona(BaseModel):
     role: str
     title: str
-    influence: Literal["Economic Buyer", "Technical Champion", "Security Gatekeeper", "Commercial Gatekeeper", "Operational Sponsor"]
+    influence: Literal[
+        "Economic Buyer",
+        "Technical Champion",
+        "Security Gatekeeper",
+        "Commercial Gatekeeper",
+        "Operational Sponsor",
+    ]
     priorities: list[str]
     pain_points: list[str]
     value_hook: str
@@ -208,7 +259,7 @@ class OutboundSequence(BaseModel):
 
 class WebhookCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
-    channel: Literal["slack", "teams", "crm", "custom"] = "slack"
+    channel: WebhookChannel = "slack"
     target_url: str = Field(default="https://hooks.sandbox.local/account-pilot", max_length=500)
     simulate_delivery: bool = True
     enabled: bool = True
@@ -218,7 +269,7 @@ class WebhookConfig(BaseModel):
     webhook_id: str
     user_id: str
     name: str
-    channel: Literal["slack", "teams", "crm", "custom"]
+    channel: WebhookChannel
     target_url: str
     simulate_delivery: bool
     enabled: bool
@@ -265,7 +316,11 @@ class AgentRunState(BaseModel):
     reviewer_note: str = ""
     node_traces: list[NodeTrace] = Field(default_factory=list)
     evidence_map: dict[str, dict[str, str]] = Field(default_factory=dict)
+    company_profile: CompanyProfile | None = None
     executive_summary: str = ""
+    swot: SwotAnalysis | None = None
+    mutual_action_plan: list[ActionPlanMilestone] = Field(default_factory=list)
+    payback_months: int = 14
     meddpicc: MeddpiccScore | None = None
     buying_committee: list[StakeholderPersona] = Field(default_factory=list)
     whitespace_opportunities: list[WhiteSpaceOpportunity] = Field(default_factory=list)

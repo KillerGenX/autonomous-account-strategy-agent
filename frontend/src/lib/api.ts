@@ -2,6 +2,8 @@ import type {
   AccountRecord,
   AgentRunState,
   AuditLogEntry,
+  AutomationStatus,
+  CompanyProfile,
   CurrencyCode,
   ExecutionMode,
   OutputLanguage,
@@ -9,6 +11,8 @@ import type {
   SignalItem,
   SuiteSyncData,
   VaultSummary,
+  WatchRule,
+  WebhookChannel,
   WebhookConfig,
   WebhookDeliveryLog,
 } from "./types";
@@ -70,23 +74,49 @@ export function formatMoney(idr: number, currency: CurrencyCode = "IDR"): string
 export const api = {
   health: (token?: string | null) => req<Record<string, unknown>>("/api/v1/health", {}, token),
 
-  listAccounts: (token?: string | null) =>
-    req<{ accounts: AccountRecord[]; metrics: PortfolioMetrics }>("/api/v1/accounts", {}, token),
-
-  createAccount: (
+  // Zero-Friction 1-Box Auto-Pilot Launchpad (supports optional PDF/DOCX/XLSX files!)
+  autopilotLaunch: (
     payload: {
-      company_name: string;
-      industry: string;
+      target_prompt: string;
+      notes?: string;
       website_url?: string;
-      objective: string;
-      incumbent_competitor: string;
+      execution_mode: ExecutionMode;
       output_language: OutputLanguage;
       currency: CurrencyCode;
-      watchlist_enabled?: boolean;
-      notes?: string;
+      watch_interval_hours: number;
+      files?: File[];
     },
     token?: string | null,
-  ) => req<{ account: AccountRecord }>("/api/v1/accounts", { method: "POST", body: JSON.stringify(payload) }, token),
+  ) => {
+    if (payload.files && payload.files.length > 0) {
+      const fd = new FormData();
+      fd.append("target_prompt", payload.target_prompt);
+      fd.append("notes", payload.notes || "");
+      fd.append("website_url", payload.website_url || "");
+      fd.append("execution_mode", payload.execution_mode);
+      fd.append("output_language", payload.output_language);
+      fd.append("currency", payload.currency);
+      fd.append("watch_interval_hours", String(payload.watch_interval_hours));
+      payload.files.forEach((f) => fd.append("files", f));
+      return req<{
+        account: AccountRecord;
+        profile: CompanyProfile;
+        signals_added: number;
+        run: AgentRunState;
+        automation_rule: WatchRule;
+      }>("/api/v1/autopilot/launch-with-files", { method: "POST", body: fd }, token);
+    }
+    return req<{
+      account: AccountRecord;
+      profile: CompanyProfile;
+      signals_added: number;
+      run: AgentRunState;
+      automation_rule: WatchRule;
+    }>("/api/v1/autopilot/launch", { method: "POST", body: JSON.stringify(payload) }, token);
+  },
+
+  listAccounts: (token?: string | null) =>
+    req<{ accounts: AccountRecord[]; metrics: PortfolioMetrics }>("/api/v1/accounts", {}, token),
 
   getAccountDetail: (accountId: string, token?: string | null) =>
     req<{
@@ -94,6 +124,7 @@ export const api = {
       signals: SignalItem[];
       runs: AgentRunState[];
       audit_logs: AuditLogEntry[];
+      watch_rule?: WatchRule | null;
     }>(`/api/v1/accounts/${accountId}`, {}, token),
 
   deleteAccount: (accountId: string, token?: string | null) =>
@@ -143,6 +174,31 @@ export const api = {
       summary: string;
       signals: SignalItem[];
     }>(`/api/v1/accounts/${accountId}/watchlist/scan`, { method: "POST" }, token),
+
+  // Real Background Automation Engine
+  automationStatus: (token?: string | null) => req<AutomationStatus>("/api/v1/automation/status", {}, token),
+
+  setWatchSchedule: (
+    accountId: string,
+    payload: { interval_hours: number; auto_webhook_on_delta: boolean; auto_refresh_strategy?: boolean },
+    token?: string | null,
+  ) =>
+    req<{ rule: WatchRule }>(
+      `/api/v1/accounts/${accountId}/automation/schedule`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+
+  triggerAutomationNow: (accountId: string, token?: string | null) =>
+    req<{
+      ok: boolean;
+      account_id: string;
+      company_name: string;
+      new_signals_found: number;
+      webhooks_fired: number;
+      summary: string;
+      next_run_at: string | null;
+    }>(`/api/v1/accounts/${accountId}/automation/trigger-now`, { method: "POST" }, token),
 
   runAgent: (
     accountId: string,
@@ -194,7 +250,7 @@ export const api = {
   listWebhooks: (token?: string | null) => req<{ webhooks: WebhookConfig[] }>("/api/v1/webhooks", {}, token),
 
   createWebhook: (
-    payload: { name: string; channel: "slack" | "teams" | "crm" | "custom"; target_url: string; simulate_delivery: boolean },
+    payload: { name: string; channel: WebhookChannel; target_url: string; simulate_delivery: boolean },
     token?: string | null,
   ) => req<{ webhook: WebhookConfig }>("/api/v1/webhooks", { method: "POST", body: JSON.stringify(payload) }, token),
 
@@ -216,11 +272,8 @@ export const api = {
     ),
 
   suiteSync: (token?: string | null) => req<SuiteSyncData>("/api/v1/suite/sync", {}, token),
-
   getVault: (token?: string | null) => req<VaultSummary>("/api/v1/vault", {}, token),
-
   saveVault: (payload: Record<string, unknown>, token?: string | null) =>
     req<VaultSummary>("/api/v1/vault", { method: "POST", body: JSON.stringify(payload) }, token),
-
   clearVault: (token?: string | null) => req<{ cleared: boolean }>("/api/v1/vault", { method: "DELETE" }, token),
 };

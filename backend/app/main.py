@@ -1,11 +1,12 @@
-"""FastAPI application for AccountPilot — Autonomous Account Strategy Agent."""
+"""FastAPI v2.0 Application for AccountPilot — Autonomous Enterprise Account Strategy & Automation Suite."""
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
@@ -14,16 +15,28 @@ from app.models.schemas import (
     AccountCreateRequest,
     AccountUpdateRequest,
     AgentRunRequest,
+    AutopilotLaunchRequest,
     ByokVaultSaveRequest,
+    CurrencyCode,
+    ExecutionMode,
     HitlDecisionRequest,
+    OutputLanguage,
     PasteIntelRequest,
     UrlScrapeRequest,
     WatchlistScanResponse,
+    WatchScheduleRequest,
+    WebhookConfig,
     WebhookCreateRequest,
     WebSearchRequest,
 )
 from app.services.account_store import AccountStore
 from app.services.agent_graph import build_post_approval_deliverables, execute_account_strategy_graph
+from app.services.auto_profiler import infer_company_profile
+from app.services.automation_engine import (
+    WatchlistAutomationEngine,
+    export_discovery_calendar_ics,
+    get_automation_engine,
+)
 from app.services.intelligence_harvester import (
     harvest_web_and_news,
     parse_pasted_intel,
@@ -37,12 +50,24 @@ from app.services.webhook_dispatcher import build_channel_payload, dispatch_webh
 
 settings = get_settings()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    engine = get_automation_engine()
+    engine.start()
+    try:
+        yield
+    finally:
+        engine.stop()
+
+
 app = FastAPI(
     title=settings.app_name,
-    version=settings.app_version,
+    version="2.0.0",
+    lifespan=lifespan,
     description=(
-        "Autonomous Multi-Agent Enterprise Account Intelligence, MEDDPICC Strategy, "
-        "Red-Team Battlecard, Proactive POV Pitching Deck & HITL Webhook Automation."
+        "AccountPilot v2.0 — 1-Box Autonomous Enterprise Account Intelligence, Consulting-Grade "
+        "Strategic Account Plan PDF, 7-Slide Visual Pitching Deck (.pptx), HITL Governance & Background Automation."
     ),
 )
 
@@ -67,16 +92,24 @@ def get_suite() -> SharedSuiteBridge:
     return SharedSuiteBridge()
 
 
+def get_scheduler() -> WatchlistAutomationEngine:
+    return get_automation_engine()
+
+
 # ==============================================================================
 # HEALTH & SUITE SYNC
 # ==============================================================================
 @app.get("/api/v1/health")
-async def health(user: AuthenticatedUser = Depends(resolve_user)) -> dict[str, Any]:
+async def health(
+    user: AuthenticatedUser = Depends(resolve_user),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
     return {
         "status": "ok",
         "app_name": settings.app_name,
-        "version": settings.app_version,
+        "version": "2.0.0",
         "orchestrator": "langgraph-stategraph",
+        "scheduler_active": scheduler.running,
         "supabase_configured": settings.supabase_configured,
         "user": {
             "user_id": user.user_id,
@@ -102,6 +135,198 @@ async def suite_sync(
         "kb_count": len(kb_docs),
         "kb_documents": kb_docs,
     }
+
+
+# ==============================================================================
+# ZERO-FRICTION 1-BOX AUTO-PILOT LAUNCHPAD (AI THINKS FIRST FROM SECOND 0!)
+# ==============================================================================
+async def _execute_autopilot_pipeline(
+    target_prompt: str,
+    notes: str,
+    website_url: str,
+    execution_mode: ExecutionMode,
+    output_language: OutputLanguage,
+    currency: CurrencyCode,
+    watch_interval_hours: int,
+    uploaded_files: list[tuple[str, bytes]],
+    user: AuthenticatedUser,
+    store: AccountStore,
+    vault: CredentialVault,
+    suite: SharedSuiteBridge,
+    scheduler: WatchlistAutomationEngine,
+) -> dict[str, Any]:
+    user_creds = (
+        vault.get_decrypted_credentials(user.user_id, access_token=user.access_token)
+        if execution_mode == "live_byok"
+        else {}
+    )
+
+    # Step 1: Agent 0 — AI Auto-Profiler thinks first!
+    profile = infer_company_profile(
+        target_prompt=target_prompt,
+        notes=notes,
+        execution_mode=execution_mode,
+        user_creds=user_creds,
+        output_language=output_language,
+    )
+
+    # Step 2: Create account workspace automatically
+    acc = store.create_account(
+        user_id=user.user_id,
+        req=AccountCreateRequest(
+            company_name=profile.company_name,
+            industry=profile.inferred_industry,
+            website_url=website_url.strip(),
+            objective=profile.recommended_wedge,
+            incumbent_competitor=profile.likely_incumbent,
+            output_language=output_language,
+            currency=currency,
+            watchlist_enabled=watch_interval_hours > 0,
+            notes=notes.strip(),
+        ),
+        access_token=user.access_token,
+    )
+
+    # Step 3: Multi-Angle Automated OSINT Harvesting (Web + News RSS + Website + Uploaded PDFs + Notes)
+    all_new_signals = []
+    for q in profile.search_queries[:2]:
+        found, _ = harvest_web_and_news(
+            company_name=profile.company_name,
+            industry=profile.inferred_industry,
+            account_id=acc.account_id,
+            custom_query=q,
+            max_results=4,
+            include_news_rss=True,
+        )
+        all_new_signals.extend(found)
+
+    if website_url.strip():
+        url_sigs, _ = scrape_urls([website_url.strip()], acc.account_id)
+        all_new_signals.extend(url_sigs)
+
+    for fname, raw in uploaded_files:
+        all_new_signals.extend(parse_uploaded_file(fname, raw, acc.account_id))
+
+    if notes.strip() and len(notes.strip()) >= 10:
+        all_new_signals.extend(parse_pasted_intel("Initial Context / Field Intel", notes.strip(), acc.account_id, "field_intel"))
+
+    _, added_count = store.add_signals(user.user_id, acc.account_id, all_new_signals, access_token=user.access_token)
+    store.mark_scanned(user.user_id, acc.account_id)
+
+    # Step 4: Execute Full LangGraph Multi-Agent Pipeline -> Account Plan + 7-Slide Consulting Deck
+    signals = store.list_signals(user.user_id, acc.account_id)
+    rate_card, _ = suite.fetch_shared_rate_card(user.user_id, user.access_token)
+    kb_docs, _ = suite.fetch_shared_kb_documents(user.user_id, user.access_token)
+    version = store.next_run_version(user.user_id, acc.account_id)
+
+    run_state = execute_account_strategy_graph(
+        account=acc,
+        signals=signals,
+        rate_card=rate_card,
+        kb_docs=kb_docs,
+        version=version,
+        execution_mode=execution_mode,
+        user_creds=user_creds,
+        output_language=output_language,
+        currency=currency,
+        incumbent_competitor=profile.likely_incumbent,
+        focus_objective=profile.recommended_wedge,
+        field_intel_notes=[notes.strip()] if notes.strip() else [],
+    )
+    store.save_run(user.user_id, run_state, access_token=user.access_token)
+
+    # Step 5: Register Autonomous Background Watchlist Schedule
+    rule = scheduler.upsert_rule(
+        user_id=user.user_id,
+        account_id=acc.account_id,
+        interval_hours=watch_interval_hours,
+        auto_webhook_on_delta=True,
+        auto_refresh_strategy=False,
+    )
+
+    store.log_audit(
+        user.user_id,
+        acc.account_id,
+        run_state.run_id,
+        "autopilot-agent",
+        "AUTOPILOT_END_TO_END_LAUNCH",
+        f"Auto-profiled {profile.company_name} ({profile.inferred_industry}) · +{added_count} OSINT/doc signals · Run v{version} Readiness {run_state.readiness_score}/100",
+        user.access_token,
+    )
+
+    hydrated = store.get_account(user.user_id, acc.account_id)
+    return {
+        "account": hydrated.model_dump() if hydrated else acc.model_dump(),
+        "profile": profile.model_dump(),
+        "signals_added": added_count,
+        "run": run_state.model_dump(),
+        "automation_rule": rule,
+    }
+
+
+@app.post("/api/v1/autopilot/launch")
+async def autopilot_launch(
+    req: AutopilotLaunchRequest,
+    user: AuthenticatedUser = Depends(resolve_user),
+    store: AccountStore = Depends(get_store),
+    vault: CredentialVault = Depends(get_vault),
+    suite: SharedSuiteBridge = Depends(get_suite),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
+    """1-Box Zero-Friction Launch: Type company name -> AI profiles, harvests OSINT, runs LangGraph & builds Account Plan + Pitch Deck."""
+    return await _execute_autopilot_pipeline(
+        target_prompt=req.target_prompt,
+        notes=req.notes,
+        website_url=req.website_url,
+        execution_mode=req.execution_mode,
+        output_language=req.output_language,
+        currency=req.currency,
+        watch_interval_hours=req.watch_interval_hours,
+        uploaded_files=[],
+        user=user,
+        store=store,
+        vault=vault,
+        suite=suite,
+        scheduler=scheduler,
+    )
+
+
+@app.post("/api/v1/autopilot/launch-with-files")
+async def autopilot_launch_with_files(
+    target_prompt: str = Form(...),
+    notes: str = Form(default=""),
+    website_url: str = Form(default=""),
+    execution_mode: ExecutionMode = Form(default="free_python"),
+    output_language: OutputLanguage = Form(default="id"),
+    currency: CurrencyCode = Form(default="IDR"),
+    watch_interval_hours: int = Form(default=24),
+    files: list[UploadFile] = File(default=[]),
+    user: AuthenticatedUser = Depends(resolve_user),
+    store: AccountStore = Depends(get_store),
+    vault: CredentialVault = Depends(get_vault),
+    suite: SharedSuiteBridge = Depends(get_suite),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
+    """1-Box Zero-Friction Launch supporting optional attached Annual Report PDF / DOCX / XLSX."""
+    blobs: list[tuple[str, bytes]] = []
+    for f in files:
+        if f.filename:
+            blobs.append((f.filename, await f.read()))
+    return await _execute_autopilot_pipeline(
+        target_prompt=target_prompt,
+        notes=notes,
+        website_url=website_url,
+        execution_mode=execution_mode,
+        output_language=output_language,
+        currency=currency,
+        watch_interval_hours=watch_interval_hours,
+        uploaded_files=blobs,
+        user=user,
+        store=store,
+        vault=vault,
+        suite=suite,
+        scheduler=scheduler,
+    )
 
 
 # ==============================================================================
@@ -145,6 +370,7 @@ async def get_account_detail(
     account_id: str,
     user: AuthenticatedUser = Depends(resolve_user),
     store: AccountStore = Depends(get_store),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
 ) -> dict[str, Any]:
     acc = store.get_account(user.user_id, account_id)
     if not acc:
@@ -152,11 +378,13 @@ async def get_account_detail(
     signals = store.list_signals(user.user_id, account_id)
     runs = store.list_runs(user.user_id, account_id)
     audits = store.list_audit_logs(user.user_id, account_id=account_id, limit=40)
+    watch_rule = scheduler.get_rule(user.user_id, account_id)
     return {
         "account": acc.model_dump(),
         "signals": [s.model_dump() for s in signals],
         "runs": [r.model_dump() for r in runs],
         "audit_logs": [a.model_dump() for a in audits],
+        "watch_rule": watch_rule,
     }
 
 
@@ -337,12 +565,11 @@ async def watchlist_scan_account(
     user: AuthenticatedUser = Depends(resolve_user),
     store: AccountStore = Depends(get_store),
 ) -> WatchlistScanResponse:
-    """Autonomous Watchlist Delta Re-Scan — detects fresh news/web triggers since last strategy run."""
     acc = store.get_account(user.user_id, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Target account not found.")
 
-    query = f"{acc.company_name} investasi teknologi ekspansi berita terbaru"
+    query = f'"{acc.company_name}" investasi teknologi ekspansi berita terbaru'
     found, note = harvest_web_and_news(
         company_name=acc.company_name,
         industry=acc.industry,
@@ -351,7 +578,7 @@ async def watchlist_scan_account(
         max_results=5,
         include_news_rss=True,
     )
-    inserted, new_count = store.add_signals(
+    _, new_count = store.add_signals(
         user.user_id,
         account_id,
         found,
@@ -378,12 +605,75 @@ async def watchlist_scan_account(
         total_signals=len(all_signals),
         strategy_refresh_recommended=refresh_rec,
         summary=(
-            f"Ditemukan {new_count} sinyal delta baru — disarankan re-run LangGraph untuk memperbarui Pitching Deck!"
+            f"Ditemukan {new_count} sinyal delta baru — disarankan re-run LangGraph untuk memperbarui Account Plan & Pitching Deck!"
             if new_count > 0
             else f"Watchlist aktif & up-to-date ({note})"
         ),
         signals=all_signals,
     )
+
+
+# ==============================================================================
+# AUTONOMOUS BACKGROUND AUTOMATION SCHEDULER ENDPOINTS
+# ==============================================================================
+@app.get("/api/v1/automation/status")
+async def automation_status(
+    user: AuthenticatedUser = Depends(resolve_user),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
+    rules = scheduler.list_rules(user.user_id)
+    active_count = sum(1 for r in rules if int(r.get("interval_hours", 0)) > 0)
+    total_runs = sum(int(r.get("runs_executed", 0)) for r in rules)
+    return {
+        "engine_running": scheduler.running,
+        "active_schedules": active_count,
+        "total_autonomous_runs": total_runs,
+        "rules": rules,
+    }
+
+
+@app.post("/api/v1/accounts/{account_id}/automation/schedule")
+async def set_watch_schedule(
+    account_id: str,
+    req: WatchScheduleRequest,
+    user: AuthenticatedUser = Depends(resolve_user),
+    store: AccountStore = Depends(get_store),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
+    acc = store.get_account(user.user_id, account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Target account not found.")
+    rule = scheduler.upsert_rule(
+        user_id=user.user_id,
+        account_id=account_id,
+        interval_hours=req.interval_hours,
+        auto_webhook_on_delta=req.auto_webhook_on_delta,
+        auto_refresh_strategy=req.auto_refresh_strategy,
+    )
+    store.log_audit(
+        user.user_id,
+        account_id,
+        "",
+        user.email,
+        "AUTOMATION_SCHEDULE_UPDATED",
+        f"Auto-Watchlist set to every {req.interval_hours}h (auto-webhook={req.auto_webhook_on_delta}).",
+        user.access_token,
+    )
+    return {"rule": rule}
+
+
+@app.post("/api/v1/accounts/{account_id}/automation/trigger-now")
+async def trigger_automation_now(
+    account_id: str,
+    user: AuthenticatedUser = Depends(resolve_user),
+    store: AccountStore = Depends(get_store),
+    scheduler: WatchlistAutomationEngine = Depends(get_scheduler),
+) -> dict[str, Any]:
+    """Execute the full autonomous watchlist -> delta detection -> auto-webhook alert pipeline immediately."""
+    res = scheduler.execute_account_automation(store, user.user_id, account_id, access_token=user.access_token)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "Account not found"))
+    return res
 
 
 # ==============================================================================
@@ -488,15 +778,7 @@ async def hitl_decision(
             }
         )
         store.save_run(user.user_id, updated, access_token=user.access_token)
-        store.log_audit(
-            user.user_id,
-            account_id,
-            run_id,
-            user.email,
-            "HITL_REJECTED",
-            updated.reviewer_note,
-            user.access_token,
-        )
+        store.log_audit(user.user_id, account_id, run_id, user.email, "HITL_REJECTED", updated.reviewer_note, user.access_token)
         return {"run": updated.model_dump(), "decision": "reject"}
 
     if req.decision == "revise":
@@ -504,17 +786,11 @@ async def hitl_decision(
         if not intel_text:
             raise HTTPException(status_code=400, detail="Provide field intel or revision instructions before re-running.")
 
-        # Mark old run as superseded by revision request
         superseded = run.model_copy(
-            update={
-                "status": "REVISION_REQUESTED",
-                "reviewer_note": intel_text,
-                "updated_at": now,
-            }
+            update={"status": "REVISION_REQUESTED", "reviewer_note": intel_text, "updated_at": now}
         )
         store.save_run(user.user_id, superseded, access_token=user.access_token)
 
-        # Persist human Field Intel as a verified signal for full traceability
         injected = parse_pasted_intel(
             f"HITL Field Intel (v{run.version} -> v{run.version + 1})",
             intel_text,
@@ -555,12 +831,12 @@ async def hitl_decision(
             new_run.run_id,
             user.email,
             "HITL_FIELD_INTEL_RERUN",
-            f"Injected Field Intel & triggered versioned LangGraph Run v{next_version}: {intel_text[:140]}",
+            f"Injected Field Intel & regenerated Account Plan v{next_version}: {intel_text[:140]}",
             user.access_token,
         )
         return {"run": new_run.model_dump(), "decision": "revise", "previous_run_id": run_id}
 
-    # decision == "approve" -> Resume LangGraph Phase 2 Dispatcher!
+    # decision == "approve"
     playbook, outbound, disp_trace = build_post_approval_deliverables(acc, run)
     updated_traces = [
         t.model_copy(update={"status": "completed", "summary": f"HITL Approved by {user.email}. {req.reviewer_note}".strip()})
@@ -597,14 +873,14 @@ async def hitl_decision(
         run_id,
         user.email,
         "HITL_APPROVED_DISPATCHED",
-        f"Approved Run v{run.version} & dispatched {len(deliveries)} webhook(s) + outbound sequence.",
+        f"Approved Run v{run.version} & dispatched {len(deliveries)} webhook(s) + Calendar/Outreach actions.",
         user.access_token,
     )
     return {"run": final_run.model_dump(), "decision": "approve", "webhooks_dispatched": len(deliveries)}
 
 
 # ==============================================================================
-# EXPORTS (PPTX PITCHING DECK, PDF ACCOUNT PLAN, MARKDOWN, CRM JSON) & HANDOFF
+# EXPORTS (PPTX DECK, MULTI-PAGE ACCOUNT PLAN PDF, CALENDAR .ICS, MD, CRM JSON)
 # ==============================================================================
 @app.get("/api/v1/accounts/{account_id}/runs/{run_id}/export/pptx")
 async def export_pptx(
@@ -622,7 +898,7 @@ async def export_pptx(
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        headers={"Content-Disposition": f'attachment; filename="PitchDeck_{safe_name}_v{run.version}.pptx"'},
+        headers={"Content-Disposition": f'attachment; filename="Executive_PitchDeck_{safe_name}_v{run.version}.pptx"'},
     )
 
 
@@ -642,7 +918,27 @@ async def export_pdf(
     return Response(
         content=data,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="AccountPlan_{safe_name}_v{run.version}.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="Strategic_Account_Plan_{safe_name}_v{run.version}.pdf"'},
+    )
+
+
+@app.get("/api/v1/accounts/{account_id}/runs/{run_id}/export/calendar-ics")
+async def export_calendar_ics(
+    account_id: str,
+    run_id: str,
+    user: AuthenticatedUser = Depends(resolve_user),
+    store: AccountStore = Depends(get_store),
+) -> Response:
+    acc = store.get_account(user.user_id, account_id)
+    run = store.get_run(user.user_id, run_id)
+    if not acc or not run or run.account_id != account_id:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    ics = export_discovery_calendar_ics(acc, run)
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in acc.company_name)[:40]
+    return Response(
+        content=ics.encode("utf-8"),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="Discovery_Call_{safe_name}.ics"'},
     )
 
 
@@ -662,7 +958,7 @@ async def export_md(
     return Response(
         content=md.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="AccountPlan_{safe_name}_v{run.version}.md"'},
+        headers={"Content-Disposition": f'attachment; filename="Strategic_Account_Plan_{safe_name}_v{run.version}.md"'},
     )
 
 
@@ -677,8 +973,6 @@ async def export_crm_json(
     run = store.get_run(user.user_id, run_id)
     if not acc or not run or run.account_id != account_id:
         raise HTTPException(status_code=404, detail="Run not found.")
-    from app.models.schemas import WebhookConfig
-
     dummy = WebhookConfig(
         webhook_id="crm-export",
         user_id=user.user_id,

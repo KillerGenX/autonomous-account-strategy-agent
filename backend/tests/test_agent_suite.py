@@ -161,7 +161,7 @@ def test_full_langgraph_self_critique_hitl_revise_approve_and_exports(client: Te
 
     md_resp = client.get(f"/api/v1/accounts/{aid}/runs/{final_run['run_id']}/export/markdown")
     assert md_resp.status_code == 200
-    assert "Executive Account Strategy Plan" in md_resp.text
+    assert "Enterprise Strategic Account Plan" in md_resp.text
 
     crm_resp = client.get(f"/api/v1/accounts/{aid}/runs/{final_run['run_id']}/export/crm-json")
     assert crm_resp.status_code == 200
@@ -255,4 +255,55 @@ def test_distinct_accounts_produce_distinct_sizing_pillars_and_readiness(client:
     assert any("Private LTE" in o["solution_name"] for o in r1["whitespace_opportunities"])
     assert "Cloud & DC" in t2
     assert any("Sovereign Hybrid Cloud" in o["solution_name"] for o in r2["whitespace_opportunities"])
+
+
+def test_v2_one_box_autopilot_account_plan_pdf_calendar_ics_and_scheduler(client: TestClient, tmp_path: Path):
+    from app.main import get_scheduler
+    from app.services.automation_engine import WatchlistAutomationEngine
+
+    test_engine = WatchlistAutomationEngine(db_path=tmp_path / "test_sched.db")
+    app.dependency_overrides[get_scheduler] = lambda: test_engine
+    headers = {"X-Workspace-User": "architect-v2-autopilot"}
+
+    # 1. Single-box launch: user ONLY enters "RS Siloam" — AI thinks first!
+    resp = client.post(
+        "/api/v1/autopilot/launch",
+        headers=headers,
+        json={"target_prompt": "RS Siloam", "execution_mode": "free_python", "watch_interval_hours": 24},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["profile"]["inferred_industry"] == "Healthcare & Hospitals"
+    assert data["account"]["company_name"] == "RS Siloam"
+    assert data["run"]["swot"] is not None
+    assert len(data["run"]["mutual_action_plan"]) == 3
+    assert len(data["run"]["pitch_slides"]) == 7
+
+    aid = data["account"]["account_id"]
+    rid = data["run"]["run_id"]
+
+    # 2. Multi-page Account Plan PDF + Consulting PPTX + Calendar .ics Invite
+    pdf = client.get(f"/api/v1/accounts/{aid}/runs/{rid}/export/pdf", headers=headers)
+    assert pdf.status_code == 200
+    assert pdf.content[:4] == b"%PDF"
+    assert len(pdf.content) > 6000  # Multi-page consulting Account Plan PDF
+
+    pptx = client.get(f"/api/v1/accounts/{aid}/runs/{rid}/export/pptx", headers=headers)
+    assert pptx.status_code == 200
+    assert pptx.content[:2] == b"PK"
+
+    ics = client.get(f"/api/v1/accounts/{aid}/runs/{rid}/export/calendar-ics", headers=headers)
+    assert ics.status_code == 200
+    assert "BEGIN:VCALENDAR" in ics.text
+    assert "RS Siloam" in ics.text
+
+    # 3. Automation Status & Trigger-Now pipeline
+    sched_status = client.get("/api/v1/automation/status", headers=headers)
+    assert sched_status.status_code == 200
+    assert sched_status.json()["active_schedules"] == 1
+
+    trig = client.post(f"/api/v1/accounts/{aid}/automation/trigger-now", headers=headers)
+    assert trig.status_code == 200
+    assert trig.json()["ok"] is True
+
 
