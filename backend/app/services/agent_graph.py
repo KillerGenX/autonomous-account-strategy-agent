@@ -16,6 +16,7 @@ Supports BOTH:
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -100,6 +101,7 @@ def _now_iso() -> str:
 
 
 def _detect_themes(signals: list[dict[str, Any]], field_notes: list[str], industry: str, objective: str) -> dict[str, bool]:
+    obj_lower = objective.lower()
     corpus = " ".join(
         [industry, objective, *field_notes]
         + [f"{s.get('title', '')} {s.get('excerpt', '')}" for s in signals]
@@ -107,11 +109,94 @@ def _detect_themes(signals: list[dict[str, Any]], field_notes: list[str], indust
     return {
         "opex_focus": any(k in corpus for k in ("opex", "anti-capex", "anti capex", "managed service", "mrc", "sewa")),
         "compliance": any(k in corpus for k in ("ojk", "pojk", "uu pdp", "pdp", "sovereign", "iso 27001", "audit", "bssn", "esg")),
-        "connectivity": any(k in corpus for k in ("sd-wan", "mpls", "cabang", "branch", "5g", "satelit", "site", "jaringan", "konektivitas")),
-        "cloud_drc": any(k in corpus for k in ("cloud", "drc", "data center", "tier-iii", "erp", "core banking", "migrasi", "rpo")),
-        "security": any(k in corpus for k in ("soc", "cyber", "siem", "zero trust", "ciso", "ransomware", "keamanan")),
-        "ai_data": any(k in corpus for k in ("ai", "gpu", "data", "analytics", "telemetri", "iot", "dashboard", "esg")),
+        "private_cellular": any(
+            k in corpus
+            for k in ("private lte", "private 5g", "4g lte", "lte", "private cellular", "ran ", "enodeb", "gnodeb", "pabrik", "mill", "smelter", "pit ")
+        )
+        or any(k in obj_lower for k in ("lte", "5g", "cellular")),
+        "sdwan_network": any(
+            k in corpus for k in ("sd-wan", "sdwan", "mpls", "cabang", "branch", "multi-site", "fiber", "wan", "konektivitas", "connectivity")
+        ),
+        "connectivity": any(
+            k in corpus
+            for k in ("sd-wan", "sdwan", "mpls", "cabang", "branch", "5g", "lte", "satelit", "site", "jaringan", "konektivitas", "connectivity")
+        ),
+        "cloud_drc": any(
+            k in corpus for k in ("cloud", "drc", "data center", "tier-iii", "erp", "core banking", "migrasi", "rpo", "sovereign")
+        ),
+        "security": any(k in corpus for k in ("soc", "cyber", "siem", "soar", "zero trust", "ciso", "ransomware", "keamanan", "firewall")),
+        "ai_data": any(k in corpus for k in ("ai", "gpu", "data", "analytics", "telemetri", "iot", "dashboard", "esg", "automation", "ot ")),
         "renewal_trigger": any(k in corpus for k in ("kontrak", "habis", "q3", "q4", "renewal", "berakhir", "tender")),
+    }
+
+
+def _extract_scale_profile(
+    company: str,
+    industry: str,
+    objective: str,
+    signals: list[dict[str, Any]],
+    field_notes: list[str],
+) -> dict[str, Any]:
+    """Derive realistic, transparent enterprise sizing units from industry, company tier, and text signals."""
+    corpus = " ".join(
+        [company, industry, objective, *field_notes]
+        + [f"{s.get('title', '')} {s.get('excerpt', '')}" for s in signals]
+    ).lower()
+
+    # 1. Extract explicit site/branch/plant counts mentioned in objective or signals
+    explicit_sites: int | None = None
+    site_matches = re.findall(
+        r"\b(\d{1,4})\s*(?:cabang|branch|branches|site|sites|pabrik|plant|plants|mill|mills|gudang|outlet|rumah sakit|pit|lokasi|kantor)\b",
+        corpus,
+    )
+    if site_matches:
+        nums = [int(n) for n in site_matches if 1 <= int(n) <= 500]
+        if nums:
+            explicit_sites = max(nums)
+
+    # 2. Detect enterprise tier (BUMN / Tbk / Group / National Flagship)
+    is_tier1_enterprise = any(
+        k in company.lower()
+        for k in ("tbk", "mandiri", "bri", "bca", "bni", "pertamina", "pln", "telkom", "astra", "april", "sinarmas", "indofood", "adaro", "antam", "freeport")
+    )
+
+    ind = industry.lower()
+    if any(k in ind for k in ("bank", "fin", "fsi")):
+        default_sites = 65 if is_tier1_enterprise else 28
+        cluster_units = 3.0 if is_tier1_enterprise else 1.5
+        ind_mult = 1.35 if is_tier1_enterprise else 1.05
+    elif any(k in ind for k in ("mining", "energi", "migas", "oil")):
+        default_sites = 5 if is_tier1_enterprise else 3
+        cluster_units = 2.0 if is_tier1_enterprise else 1.0
+        ind_mult = 1.25 if is_tier1_enterprise else 1.0
+    elif any(k in ind for k in ("manufactur", "automotive", "pulp", "industrial")):
+        default_sites = 4 if is_tier1_enterprise else 2
+        cluster_units = 1.5 if is_tier1_enterprise else 1.0
+        ind_mult = 1.15 if is_tier1_enterprise else 0.92
+    elif any(k in ind for k in ("health", "hospital")):
+        default_sites = 12 if is_tier1_enterprise else 6
+        cluster_units = 1.5
+        ind_mult = 0.95
+    elif any(k in ind for k in ("logistic", "retail", "fmcg")):
+        default_sites = 35 if is_tier1_enterprise else 16
+        cluster_units = 1.5
+        ind_mult = 0.9
+    else:
+        default_sites = 18 if is_tier1_enterprise else 10
+        cluster_units = 1.25
+        ind_mult = 0.95
+
+    sites = explicit_sites if explicit_sites is not None else default_sites
+    # Gentle adjustment from verified intelligence richness (each extra signal refines scope confidence)
+    evidence_factor = round(1.0 + min(0.24, len(signals) * 0.02), 2)
+
+    return {
+        "sites": sites,
+        "explicit_sites": explicit_sites is not None,
+        "clusters": cluster_units,
+        "is_tier1": is_tier1_enterprise,
+        "ind_mult": ind_mult,
+        "evidence_factor": evidence_factor,
     }
 
 
@@ -228,46 +313,64 @@ def _deterministic_strategist(state: AccountGraphState) -> dict[str, Any]:
     is_revision = bool(state.get("critique_feedback"))
 
     themes = _detect_themes(signals, field_notes, industry, objective)
+    scale = _extract_scale_profile(company, industry, objective, signals, field_notes)
+    obj_lower = objective.lower()
     e1 = ev_ids[:2] if len(ev_ids) >= 2 else ev_ids
     e2 = ev_ids[1:3] if len(ev_ids) >= 3 else ev_ids[:1]
     e_last = ev_ids[-2:] if len(ev_ids) >= 2 else ev_ids
 
-    # Match Rate Card SKUs by treatment or build realistic enterprise sizing
+    # Match Rate Card SKUs by treatment or build transparent unit-economics enterprise sizing
     by_treatment: dict[str, dict[str, Any]] = {}
     for sku in rate_card:
         t = str(sku.get("treatment") or "ICT Service")
         if t not in by_treatment:
             by_treatment[t] = sku
 
-    def _sku_value_3yr(treatment: str, default_idr: float, qty_mult: float = 1.0) -> tuple[str, str, float]:
+    def _sku_value_3yr(
+        treatment: str,
+        unit_count: float,
+        default_otc_unit: float,
+        default_mrc_unit: float,
+        unit_label: str,
+    ) -> tuple[str, str, float, str]:
         sku = by_treatment.get(treatment)
         if sku:
             otc = float(sku.get("otc_idr") or 0)
             mrc = float(sku.get("mrc_idr") or 0)
             billing = str(sku.get("billing_model") or "OTC+MRC")
             if billing == "ARC":
-                val = (mrc * 3) if mrc > 100_000_000 else (mrc * 36)
+                val = ((mrc * 3) if mrc > 100_000_000 else (mrc * 36)) * max(1.0, unit_count)
             elif billing == "One-Time":
-                val = otc * max(1.0, qty_mult * 4)
+                val = otc * max(1.0, unit_count)
             else:
-                val = (otc + mrc * 36) * qty_mult
-            if val < 150_000_000:
-                val = default_idr
-            return str(sku.get("service_id", "")), billing, round(val, -6)
-        return f"ENT-{treatment[:3].upper()}-01", ("MRC Managed OpEx" if themes["opex_focus"] else "OTC+MRC"), default_idr
+                val = (otc + mrc * 36) * max(1.0, unit_count)
+            if val < 120_000_000:
+                val = (default_otc_unit + default_mrc_unit * 36) * max(1.0, unit_count)
+            basis = f"Rate Card `{sku.get('service_id')}` · {unit_count:g} {unit_label} (36 bln)"
+            return str(sku.get("service_id", "")), billing, round(val, -6), basis
+
+        # Transparent unit-economics sizing when personal Rate Card has 0 SKUs
+        val = (default_otc_unit + default_mrc_unit * 36) * max(1.0, unit_count) * scale["ind_mult"] * scale["evidence_factor"]
+        billing = "Full OpEx Managed MRC (36 bln)" if themes["opex_focus"] else ("One-Time + Support" if default_mrc_unit == 0 else "OTC+MRC (36 bln)")
+        basis = f"Est. {unit_count:g} {unit_label} · {_fmt_money(default_mrc_unit, currency)}/bln" if default_mrc_unit > 0 else f"Est. {unit_count:g} {unit_label} CapEx/One-Time"
+        return f"EST-{treatment[:3].upper()}-01", billing, round(val, -6), basis
 
     opps: list[WhiteSpaceOpportunity] = []
-    if themes["connectivity"] or True:
-        sku_id, billing, val = _sku_value_3yr("Connectivity", 4_850_000_000.0, qty_mult=12.0 if "bank" in industry.lower() else 4.0)
-        if themes["opex_focus"]:
-            billing = "Full OpEx Managed MRC (36 bln)"
+    is_private_cellular_lead = any(k in obj_lower for k in ("lte", "5g", "cellular", "private network")) or (
+        themes["private_cellular"] and not themes["cloud_drc"] and not themes["sdwan_network"]
+    )
+
+    if is_private_cellular_lead:
+        # Industrial Private LTE / Private 5G Solution Composition
+        plant_zones = max(2, min(12, scale["sites"] if scale["sites"] <= 15 else 4))
+        sku_id, billing, val, basis = _sku_value_3yr("Connectivity", plant_zones, 420_000_000, 68_000_000, "Zona Core+RAN")
         opps.append(
             WhiteSpaceOpportunity(
                 treatment="Connectivity",
                 solution_name=(
-                    "Managed SD-WAN Hybrid & Dedicated Redundant Fiber / Private 5G"
+                    "Private LTE / 5G Standalone Industrial Core & Multi-Cell RAN Network"
                     if lang == "en"
-                    else "Managed SD-WAN Hybrid & Konektivitas Redundant Multi-Site / Private 5G"
+                    else "Jaringan Private LTE / 5G Standalone Core & Multi-Cell RAN Area Industri"
                 ),
                 matched_sku=sku_id,
                 billing_model=billing,
@@ -275,25 +378,46 @@ def _deterministic_strategist(state: AccountGraphState) -> dict[str, Any]:
                 deal_value_usd=round(val / USD_FX_RATE, 2),
                 phase="Quick Win (0-90d)",
                 rationale=(
-                    f"Menjawab bottleneck jaringan & risiko downtime di {company} sekaligus menggantikan kontrak legacy {incumbent} dengan SLA 99.95%."
+                    f"Menghadirkan konektivitas seluler privat berlatensi rendah (<20ms) & SLA 99.95% di area pabrik/site {company} ({basis})."
                     if lang == "id"
-                    else f"Eliminates multi-site network bottlenecks at {company} while displacing legacy {incumbent} links with 99.95% SLA."
+                    else f"Delivers deterministic low-latency (<20ms) private cellular coverage across {company}'s industrial zones ({basis})."
                 ),
                 evidence_refs=e1,
             )
         )
 
-    if themes["cloud_drc"] or themes["compliance"] or True:
-        sku_id, billing, val = _sku_value_3yr("Cloud & DC", 5_400_000_000.0, qty_mult=1.5)
-        if themes["opex_focus"]:
-            billing = "OpEx Subscription MRC (Zero CapEx)"
+        cpe_units = max(25, plant_zones * 18)
+        sku_id, billing, val, basis = _sku_value_3yr("Hardware / CPE", cpe_units, 28_500_000, 0, "Unit Industrial CPE/Edge")
         opps.append(
             WhiteSpaceOpportunity(
-                treatment="Cloud & DC",
+                treatment="Hardware / CPE",
                 solution_name=(
-                    "Sovereign Hybrid Cloud & Active-Active Tier-III DRC (UU PDP Ready)"
+                    "Industrial Rugged LTE/5G CPE, Private SIM/eSIM & Edge Gateways"
+                    if lang == "en"
+                    else "Industrial Rugged LTE/5G CPE, Private SIM/eSIM & Edge Telemetry Gateway"
+                ),
+                matched_sku=sku_id,
+                billing_model="Full OpEx Device-as-a-Service (36 bln)" if themes["opex_focus"] else billing,
+                deal_value_idr=val,
+                deal_value_usd=round(val / USD_FX_RATE, 2),
+                phase="Core Scale (3-12m)",
+                rationale=(
+                    f"Menghubungkan armada, sensor OT, CCTV AI safety, & handheld pekerja lapangan {company} secara aman ({basis})."
                     if lang == "id"
-                    else "Sovereign Hybrid Cloud & Active-Active Tier-III DRC"
+                    else f"Connects fleet assets, OT sensors, AI safety cameras, and rugged worker terminals ({basis})."
+                ),
+                evidence_refs=e2,
+            )
+        )
+
+        sku_id, billing, val, basis = _sku_value_3yr("ICT Service", plant_zones, 180_000_000, 26_000_000, "Site Managed Cellular Ops")
+        opps.append(
+            WhiteSpaceOpportunity(
+                treatment="ICT Service",
+                solution_name=(
+                    "RF Planning, Site Integration & 24x7 Managed Private Cellular Operations"
+                    if lang == "en"
+                    else "RF Site Survey, Integrasi Tower/Spectrum & Managed Operations 24x7"
                 ),
                 matched_sku=sku_id,
                 billing_model=billing,
@@ -301,60 +425,137 @@ def _deterministic_strategist(state: AccountGraphState) -> dict[str, Any]:
                 deal_value_usd=round(val / USD_FX_RATE, 2),
                 phase="Core Scale (3-12m)",
                 rationale=(
-                    f"Menjamin kepatuhan residensi data dalam negeri (UU PDP / POJK) dengan RPO < 5 menit dan biaya egress terprediksi dalam Rupiah."
+                    f"Menjamin desain RF bebas dead-zone, koordinasi perangkat lokal, dan tim engineer 24x7 on-site/remote ({basis})."
                     if lang == "id"
-                    else "Guarantees in-country data sovereignty with RPO < 5 min and predictable local-currency cloud economics."
-                ),
-                evidence_refs=e2,
-            )
-        )
-
-    sku_id, billing, val = _sku_value_3yr("ICT Service", 3_150_000_000.0, qty_mult=1.2)
-    opps.append(
-        WhiteSpaceOpportunity(
-            treatment="ICT Service",
-            solution_name=(
-                "Managed 24x7 Cyber Defense SOC, Zero Trust & Migration Professional Services"
-                if lang == "en"
-                else "Managed SOC 24x7, Arsitektur Zero Trust & Jasa Migrasi Terkelola"
-            ),
-            matched_sku=sku_id,
-            billing_model=billing,
-            deal_value_idr=val,
-            deal_value_usd=round(val / USD_FX_RATE, 2),
-            phase="Core Scale (3-12m)",
-            rationale=(
-                f"Menutup kesenjangan tim analis keamanan siber internal dan menurunkan MTTR < 15 menit melalui dukungan engineer lokal 24x7."
-                if lang == "id"
-                else "Closes internal security staffing gaps and brings MTTR under 15 minutes via 24x7 local SOC engineers."
-            ),
-            evidence_refs=e_last,
-        )
-    )
-
-    if themes["ai_data"] or len(signals) >= 3:
-        sku_id, billing, val = _sku_value_3yr("License Software", 1_950_000_000.0, qty_mult=1.0)
-        opps.append(
-            WhiteSpaceOpportunity(
-                treatment="License Software",
-                solution_name=(
-                    "Enterprise Data Governance, Telemetry & Sovereign AI Analytics Suite"
-                    if lang == "en"
-                    else "Platform Tata Kelola Data, Telemetri Real-Time & Sovereign AI Analytics"
-                ),
-                matched_sku=sku_id,
-                billing_model="ARC (Annual Recurring)",
-                deal_value_idr=val,
-                deal_value_usd=round(val / USD_FX_RATE, 2),
-                phase="Strategic Expansion (12-36m)",
-                rationale=(
-                    f"Mengubah data operasional & kepatuhan ESG/audit {company} menjadi insight prediktif tanpa kebocoran data ke public cloud asing."
-                    if lang == "id"
-                    else f"Turns {company}'s operational & regulatory data into predictive intelligence without cross-border data exposure."
+                    else f"Ensures dead-zone-free RF design, turnkey deployment, and 24x7 local engineer SLA ({basis})."
                 ),
                 evidence_refs=e_last,
             )
         )
+
+        if themes["ai_data"] or themes["security"]:
+            sku_id, billing, val, basis = _sku_value_3yr("License Software", 1.0, 95_000_000, 38_000_000, "OT Telemetry & SIM Suite")
+            opps.append(
+                WhiteSpaceOpportunity(
+                    treatment="License Software",
+                    solution_name=(
+                        "Industrial OT Visibility, Private SIM Management & Predictive Telemetry Platform"
+                        if lang == "en"
+                        else "Platform Manajemen Private SIM, Visibilitas OT & Telemetri Prediktif"
+                    ),
+                    matched_sku=sku_id,
+                    billing_model="ARC (Annual Recurring)",
+                    deal_value_idr=val,
+                    deal_value_usd=round(val / USD_FX_RATE, 2),
+                    phase="Strategic Expansion (12-36m)",
+                    rationale=(
+                        f"Memantau kesehatan perangkat lapangan, keamanan jaringan OT, dan dashboard produktivitas real-time ({basis})."
+                        if lang == "id"
+                        else f"Provides unified SIM lifecycle management, OT security visibility, and real-time KPI dashboards ({basis})."
+                    ),
+                    evidence_refs=e_last,
+                )
+            )
+    else:
+        # Enterprise Connectivity / Cloud / Security / Data Solution Composition
+        if themes["connectivity"] or themes["sdwan_network"] or not (themes["cloud_drc"] or themes["security"]):
+            branch_units = max(5, min(180, scale["sites"]))
+            sku_id, billing, val, basis = _sku_value_3yr("Connectivity", branch_units, 14_000_000, 4_200_000, "Site/Cabang SD-WAN")
+            opps.append(
+                WhiteSpaceOpportunity(
+                    treatment="Connectivity",
+                    solution_name=(
+                        "Managed SD-WAN Hybrid & Dedicated Redundant Fiber Multi-Site"
+                        if lang == "en"
+                        else f"Managed SD-WAN Hybrid & Konektivitas Redundant ({branch_units} Site/Cabang)"
+                    ),
+                    matched_sku=sku_id,
+                    billing_model=billing,
+                    deal_value_idr=val,
+                    deal_value_usd=round(val / USD_FX_RATE, 2),
+                    phase="Quick Win (0-90d)",
+                    rationale=(
+                        f"Menjawab bottleneck jaringan & risiko downtime di {company} sekaligus menggantikan {incumbent} dengan SLA 99.95% ({basis})."
+                        if lang == "id"
+                        else f"Eliminates multi-site network bottlenecks at {company} while displacing {incumbent} ({basis})."
+                    ),
+                    evidence_refs=e1,
+                )
+            )
+
+        if themes["cloud_drc"] or themes["compliance"] or any(k in industry.lower() for k in ("bank", "fin", "public")):
+            clusters = scale["clusters"]
+            sku_id, billing, val, basis = _sku_value_3yr("Cloud & DC", clusters, 165_000_000, 74_000_000, "Klaster Sovereign Cloud/DRC")
+            opps.append(
+                WhiteSpaceOpportunity(
+                    treatment="Cloud & DC",
+                    solution_name=(
+                        "Sovereign Hybrid Cloud & Active-Active Tier-III DRC (UU PDP Ready)"
+                        if lang == "id"
+                        else "Sovereign Hybrid Cloud & Active-Active Tier-III DRC"
+                    ),
+                    matched_sku=sku_id,
+                    billing_model=billing,
+                    deal_value_idr=val,
+                    deal_value_usd=round(val / USD_FX_RATE, 2),
+                    phase="Core Scale (3-12m)",
+                    rationale=(
+                        f"Menjamin kepatuhan residensi data dalam negeri (UU PDP / POJK) dengan RPO < 5 menit dan billing Rupiah ({basis})."
+                        if lang == "id"
+                        else f"Guarantees in-country data sovereignty with RPO < 5 min and predictable IDR economics ({basis})."
+                    ),
+                    evidence_refs=e2,
+                )
+            )
+
+        if themes["security"] or themes["compliance"] or len(opps) < 2:
+            soc_tier = 1.5 if scale["is_tier1"] else 1.0
+            sku_id, billing, val, basis = _sku_value_3yr("ICT Service", soc_tier, 95_000_000, 52_000_000, "Enterprise Managed SOC Tenant")
+            opps.append(
+                WhiteSpaceOpportunity(
+                    treatment="ICT Service",
+                    solution_name=(
+                        "Managed 24x7 Cyber Defense SOC, Zero Trust & Migration Services"
+                        if lang == "en"
+                        else "Managed SOC 24x7, Arsitektur Zero Trust & Jasa Migrasi Terkelola"
+                    ),
+                    matched_sku=sku_id,
+                    billing_model=billing,
+                    deal_value_idr=val,
+                    deal_value_usd=round(val / USD_FX_RATE, 2),
+                    phase="Core Scale (3-12m)",
+                    rationale=(
+                        f"Menutup kesenjangan tim analis keamanan siber internal dan menurunkan MTTR < 15 menit via engineer lokal 24x7 ({basis})."
+                        if lang == "id"
+                        else f"Closes internal SOC staffing gaps and brings MTTR under 15 minutes via 24x7 local engineers ({basis})."
+                    ),
+                    evidence_refs=e_last,
+                )
+            )
+
+        if themes["ai_data"]:
+            sku_id, billing, val, basis = _sku_value_3yr("License Software", 1.0, 0, 44_000_000, "Enterprise AI & Data Suite")
+            opps.append(
+                WhiteSpaceOpportunity(
+                    treatment="License Software",
+                    solution_name=(
+                        "Enterprise Data Governance, Telemetry & Sovereign AI Analytics Suite"
+                        if lang == "en"
+                        else "Platform Tata Kelola Data, Telemetri Real-Time & Sovereign AI Analytics"
+                    ),
+                    matched_sku=sku_id,
+                    billing_model="ARC (Annual Recurring)",
+                    deal_value_idr=val,
+                    deal_value_usd=round(val / USD_FX_RATE, 2),
+                    phase="Strategic Expansion (12-36m)",
+                    rationale=(
+                        f"Mengubah data operasional & kepatuhan ESG/audit {company} menjadi insight prediktif di lingkungan sovereign ({basis})."
+                        if lang == "id"
+                        else f"Turns {company}'s operational & compliance data into predictive intelligence ({basis})."
+                    ),
+                    evidence_refs=e_last,
+                )
+            )
 
     total_idr = sum(o.deal_value_idr for o in opps)
     total_usd = round(total_idr / USD_FX_RATE, 2)
@@ -498,11 +699,13 @@ def _deterministic_strategist(state: AccountGraphState) -> dict[str, Any]:
         ),
     ]
 
-    # MEDDPICC Deterministic Scoring (responds genuinely to real signals, field intel, & revision pass!)
-    sig_boost = min(18, len(signals) * 4)
+    # MEDDPICC Deterministic Scoring (genuinely sensitive to signal volume, source diversity, incumbent specificity & field intel!)
+    source_diversity = len({str(s.get("source_type", "")) for s in signals})
+    sig_boost = min(24, len(signals) * 2 + source_diversity * 3)
     intel_boost = 10 if field_notes else 0
-    rev_boost = 12 if is_revision else 0
+    rev_boost = 9 if is_revision else 0
     rc_boost = 6 if rate_card else 0
+    has_named_incumbent = bool(incumbent and incumbent.lower() not in ("incumbent", "incumbent vendor", ""))
 
     def _dim(key: str, label: str, base: int, finding: str, action: str, refs: list[str]) -> MeddpiccDimension:
         score = max(35, min(96, base))
@@ -581,8 +784,10 @@ def _deterministic_strategist(state: AccountGraphState) -> dict[str, Any]:
         _dim(
             "C2",
             "Competition",
-            62 + (10 if incumbent else 0) + rev_boost,
-            f"Incumbent utama teridentifikasi: {incumbent}. Battlecard & landmine questions disiapkan untuk menetralkan keunggulan lawan.",
+            58 + (12 if has_named_incumbent else 0) + rev_boost,
+            f"Incumbent utama teridentifikasi: {incumbent}. Battlecard & landmine questions disiapkan untuk menetralkan keunggulan lawan."
+            if has_named_incumbent
+            else "Kompetitor incumbent belum spesifik — perlu identifikasi vendor eksisting saat Discovery Call.",
             "Gunakan pertanyaan jebakan terkait kurs USD, egress fee, dan ketiadaan support lokal 24x7.",
             e1,
         ),
@@ -723,12 +928,15 @@ def redteam_node(state: AccountGraphState) -> dict[str, Any]:
     meddpicc_score = int((state.get("meddpicc") or {}).get("overall_score", 68))
 
     # Compute genuine readiness score; on pass 0 if below 78, trigger autonomous self-critique revision!
-    signals_count = len(state.get("signals") or [])
+    signals_list = state.get("signals") or []
+    signals_count = len(signals_list)
+    source_diversity = len({str(s.get("source_type", "")) for s in signals_list})
     has_field_intel = bool(state.get("field_intel_notes"))
     if rev == 0:
-        readiness = min(76, max(58, meddpicc_score - (0 if has_field_intel and signals_count >= 5 else 4)))
+        readiness = min(76, max(54, meddpicc_score - (2 if has_field_intel and signals_count >= 5 else 5)))
     else:
-        readiness = min(94, max(82, meddpicc_score + 6))
+        diversity_bonus = min(8, source_diversity * 2 + (2 if signals_count >= 8 else 0))
+        readiness = min(95, max(68, meddpicc_score + diversity_bonus))
 
     critiques = [
         RedTeamCritique(

@@ -191,3 +191,68 @@ def test_byok_vault_requires_auth_and_encrypts(client: TestClient):
     assert body["has_gemini_key"] is True
     assert "AIzaSyTest123456789" not in str(body)
     assert body["gemini_key_masked"].startswith("AIza")
+
+
+def test_distinct_accounts_produce_distinct_sizing_pillars_and_readiness(client: TestClient):
+    headers = {"X-Workspace-User": "architect-sizing-test"}
+
+    # Account A: Manufacturing Private LTE with richer signals
+    a1 = client.post(
+        "/api/v1/accounts",
+        headers=headers,
+        json={
+            "company_name": "April Asia",
+            "industry": "Manufacturing & Automotive",
+            "objective": "Private LTE",
+            "incumbent_competitor": "Legacy Wi-Fi & Radio Vendor",
+        },
+    ).json()["account"]["account_id"]
+
+    for i in range(4):
+        client.post(
+            f"/api/v1/accounts/{a1}/signals/paste",
+            headers=headers,
+            json={
+                "title": f"Plant Intel #{i + 1}",
+                "content": f"Operasional 6 pabrik pulp membutuhkan jaringan Private LTE stabil untuk telemetri truk & safety #{i + 1}.",
+                "source_type": "field_intel" if i % 2 == 0 else "document",
+            },
+        )
+
+    # Account B: Banking Sovereign Cloud + SD-WAN + Managed SOC
+    a2 = client.post(
+        "/api/v1/accounts",
+        headers=headers,
+        json={
+            "company_name": "Bank Mandiri",
+            "industry": "Banking & Financial Services",
+            "objective": "Modernisasi Sovereign Cloud, SD-WAN Multi-Site & Managed SOC",
+            "incumbent_competitor": "Global Hyperscaler & Legacy Telco",
+        },
+    ).json()["account"]["account_id"]
+
+    client.post(
+        f"/api/v1/accounts/{a2}/signals/paste",
+        headers=headers,
+        json={
+            "title": "Banking Modernization Brief",
+            "content": "Perlu modernisasi 80 cabang SD-WAN, Sovereign Cloud DRC POJK/UU PDP, dan Managed SOC 24x7.",
+            "source_type": "document",
+        },
+    )
+
+    r1 = client.post(f"/api/v1/accounts/{a1}/agent/run", headers=headers, json={"execution_mode": "free_python"}).json()["run"]
+    r2 = client.post(f"/api/v1/accounts/{a2}/agent/run", headers=headers, json={"execution_mode": "free_python"}).json()["run"]
+
+    # Sizing MUST be distinct and tailored to each account!
+    assert r1["total_opportunity_idr"] != r2["total_opportunity_idr"]
+    assert r1["readiness_score"] != r2["readiness_score"]
+
+    # Solution treatments MUST match domain objective!
+    t1 = {o["treatment"] for o in r1["whitespace_opportunities"]}
+    t2 = {o["treatment"] for o in r2["whitespace_opportunities"]}
+    assert "Hardware / CPE" in t1
+    assert any("Private LTE" in o["solution_name"] for o in r1["whitespace_opportunities"])
+    assert "Cloud & DC" in t2
+    assert any("Sovereign Hybrid Cloud" in o["solution_name"] for o in r2["whitespace_opportunities"])
+
